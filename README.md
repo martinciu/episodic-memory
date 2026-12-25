@@ -385,8 +385,11 @@ Manual indexing tools for bulk operations and maintenance. See `episodic-memory 
 
 Common operations:
 - `--cleanup` - Index all unprocessed conversations
-- `--verify` - Check index health
-- `--repair` - Fix detected issues
+- `--verify` - Check index health without repairing anything. Besides missing summaries and orphaned, outdated or corrupted files, it reports conversations that are out of step with the archive or missing from the index. Exits 1 when there is something to repair or a file is corrupted.
+- `--repair` - Fix what `--verify` reports. It replaces only the rows that changed, so it can be interrupted and run again: conversations it has finished stay repaired, and the next run does the rest.
+- `--no-summaries` - Works with both `--verify` and `--repair`: missing summaries aren't reported and no Claude calls are made. Put it after the command, as in `episodic-memory index --repair --no-summaries`.
+
+`--verify` and `--repair` leave conversations marked `DO NOT INDEX` (see [Excluding Conversations](#excluding-conversations)) alone: they aren't reported, summarized or indexed, and any rows they already have stay.
 
 ### `episodic-memory search`
 

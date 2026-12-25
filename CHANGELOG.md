@@ -5,6 +5,43 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.6.0-martinciu.4] - 2026-12-25 (fork: martinciu/episodic-memory)
+
+Search results pair your question with the work that answered it. This release also brings in 11 upstream commits that upstream hasn't released yet. The embedding model is unchanged, but rows already in your index need a one-off repair, described below.
+
+### Fixed
+- **Skill instructions and image placeholders no longer replace your question.** Claude Code writes lines of its own into a transcript, such as the text of a skill that was called or `[Image: source: …]` after a pasted screenshot, and each one was indexed as if you had typed it. Your real question looked unanswered. On one machine about 10% of exchanges had a skill's instructions where the question should be. The context Codex injects between your prompt and the reply did the same and is fixed too. Such a line still opens an exchange of its own when it arrives before any question, for example at the start of a session (upstream #168; #26).
+- **Long answers are no longer cut off by a sync that ran midway.** If a sync read a conversation while an answer was still being written, the index kept only the first part, for good. On one machine this had cut short 2,152 exchanges in 1,322 conversations. The next sync now replaces the partial exchange with the full one. opencode is the exception: a message that grows within one line of its export still goes unnoticed.
+- **Switching Node versions no longer breaks the database module.** Native database installs now use the N-API-based `better-sqlite3` 13.x line, so switching Node versions no longer leaves an ABI-specific binding behind. This also avoids a Node 24.19-24.21 cleanup-hook crash caused by rebuilding the old 12.x addon from source. Install verification now performs a real sqlite-vec write and nearest-neighbor query, and the MCP integration test covers text search, vector search, and reading the returned archive (upstream #172; #24).
+- **A reply that isn't a summary is never saved as one.** The summarizer could carry out, or refuse, a task it found in the transcript, and that reply was stored as the summary for good. The transcript is now marked as a record to summarize, and a reply with no summary in it, including an empty one, counts as a failure and is retried later. Summaries already stored this way stay as they are (upstream #207; #33).
+- **`import-cursor-history` installs missing dependencies first,** like the other commands that open the database.
+
+### Changed
+- **`index --verify` finds more of what is wrong.** It now also reports conversations that are out of step with the archive, and conversations missing from the index altogether, subagent transcripts included. On one machine 65 conversations and 18 subagent transcripts were archived but not searchable (upstream #201; #26, #34).
+- **`index --repair` replaces only what changed.** It used to re-embed whole conversations and leave outdated rows next to the new ones. You can stop it and run it again: finished conversations stay repaired. Conversations that fail to index are now counted at the end, instead of being followed by "✅ Repair complete."
+- **`--no-summaries` now works with `--verify` and `--repair`.** Missing summaries aren't reported and no Claude calls are made. Before, both ignored it, so a repair summarized every conversation that had no summary.
+- **Both leave `DO NOT INDEX` conversations alone.** They are not reported, summarized or indexed, and rows they already have stay. Before, `repair` summarized and indexed the ones without a summary.
+
+### After upgrading: repair the rows already in your index
+The upgrade doesn't re-embed your index by itself: background sync corrects only conversations that change. For the older ones, back up the database and run the repair once:
+
+```
+sqlite3 ~/.config/superpowers/conversation-index/db.sqlite ".backup db-backup.sqlite"
+episodic-memory index --verify --no-summaries
+episodic-memory index --repair --no-summaries
+```
+
+`--verify` only reports, and shows how much there is to do. For an index of 43,000 rows, expect about 14,800 rows to be removed and 8,400 to be indexed, in 20 minutes to 3 hours. Check the "Orphaned entries" line first: as before, `--repair` deletes those rows, whose archive file is gone or whose project is now excluded. Background syncs skip while the repair runs and catch up afterwards. If either command prints `sync already running`, it did nothing: run it again once that sync has finished.
+
+### Also from upstream
+- Sessions from current Oh My Pi versions are indexed and displayed in full. They used to be indexed empty or with only their last part; the repair above picks up the old ones (upstream #175).
+- The first-run dependency install skips development tools, so a crash while installing `esbuild` can no longer fail it (upstream #209).
+- On Windows, background sync no longer opens terminal windows (upstream #211).
+- On Windows, a failed copy into the archive no longer leaves a `.jsonl.tmp.<pid>` file behind (upstream #201).
+- A sync that skips because another one is running no longer reads your whole opencode database first, which could take gigabytes of memory (upstream #213).
+- Upstream's changes that make its test suite pass on Windows are included (upstream #186).
+- Two upstream fixes change nothing here: the fork already installed missing dependencies from the CLI (#17), and it doesn't summarize subagent transcripts (#31) (upstream #171, #208).
+
 ## [1.6.0-martinciu.3] - 2026-11-17 (fork: martinciu/episodic-memory)
 
 ### Fixed
@@ -45,12 +82,6 @@ The fork now sits on upstream v1.6.0. Everything in the upstream 1.5.0 and 1.6.0
 - Conversation timestamps in `show` and search output render in UTC (en-US format) regardless of your local timezone (#130).
 - Subagent and Workflow conversations are now searchable, ranked just below equally relevant main-thread matches. `--exclude-sidechains` restores main-thread-only search.
 - A wedged summarizer call is aborted after 120 s (`EPISODIC_MEMORY_SUMMARY_TIMEOUT_MS`). `EPISODIC_MEMORY_DISABLE_AUTO_SYNC=1` and `EPISODIC_MEMORY_SKIP_SUMMARIES=1` pause automatic indexing or just the summary pass.
-
-## [Unreleased]
-
-### Fixed
-
-- Native database installs now use the N-API-based `better-sqlite3` 13.x line, so switching Node versions no longer leaves an ABI-specific binding behind. This also avoids a Node 24.19-24.21 cleanup-hook crash caused by rebuilding the old 12.x addon from source. Install verification now performs a real sqlite-vec write and nearest-neighbor query, and the MCP integration test covers text search, vector search, and reading the returned archive.
 
 ## [1.6.0] - 2026-09-08
 
