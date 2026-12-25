@@ -130,4 +130,11 @@ describe('indexer: subagent transcripts are never summarized (#31)', () => {
     expect(vi.mocked(summarizeConversation)).not.toHaveBeenCalled();
     expect(rowCount(join(archiveDir, subagentRel))).toBeGreaterThan(0);
   });
+
+  it('indexSession indexes and summarizes the session itself when it has subagents', async () => {
+    writeMainAndSubagent();
+    await indexSession(MAIN_SID, 1, false);
+    expect(vi.mocked(summarizeConversation)).toHaveBeenCalledTimes(1);
+    expect(rowCount(join(archiveDir, mainRel))).toBeGreaterThan(0);
+  });
 });

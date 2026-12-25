@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi, type MockInstance } from 'vitest';
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { randomUUID } from 'crypto';
 import { join } from 'path';
@@ -68,6 +68,7 @@ describe('indexer: transcripts marked DO NOT INDEX are archived but not indexed 
   let markedArchive: string;
   let plainArchive: string;
   let restoreConsole: () => void;
+  let log: MockInstance<typeof console.log>;
 
   beforeEach(() => {
     testDir = mkdtempSync(join(tmpdir(), 'em-indexer-marker-'));
@@ -91,9 +92,11 @@ describe('indexer: transcripts marked DO NOT INDEX are archived but not indexed 
     vi.mocked(generateExchangeEmbedding).mockClear();
     vi.mocked(shouldSkipConversation).mockClear();
     restoreConsole = suppressConsole();
+    log = vi.spyOn(console, 'log');
   });
 
   afterEach(() => {
+    log.mockRestore();
     restoreConsole();
     delete process.env.TEST_PROJECTS_DIR;
     delete process.env.TEST_ARCHIVE_DIR;
@@ -117,6 +120,8 @@ describe('indexer: transcripts marked DO NOT INDEX are archived but not indexed 
     return row.count;
   }
 
+  const printed = () => log.mock.calls.map(call => String(call[0]));
+
   function expectOnlyPlainIndexed(): void {
     expect(rowCount(markedArchive)).toBe(0);
     expect(existsSync(markedArchive)).toBe(true);
@@ -130,6 +135,7 @@ describe('indexer: transcripts marked DO NOT INDEX are archived but not indexed 
     writePlain();
     await indexConversations(undefined, undefined, 1, false);
     expectOnlyPlainIndexed();
+    expect(printed()).toContain(`  Skipped ${MARKED_SID}.jsonl (marked DO NOT INDEX)`);
   });
 
   it('indexUnprocessed skips a marked transcript', async () => {
@@ -137,6 +143,7 @@ describe('indexer: transcripts marked DO NOT INDEX are archived but not indexed 
     writePlain();
     await indexUnprocessed(1, false);
     expectOnlyPlainIndexed();
+    expect(printed()).toContain('Marked DO NOT INDEX, so not indexed: 1');
   });
 
   it('indexSession skips a marked transcript', async () => {
@@ -148,13 +155,29 @@ describe('indexer: transcripts marked DO NOT INDEX are archived but not indexed 
     expect(existsSync(markedArchive)).toBe(true);
     expect(summarizeConversation).not.toHaveBeenCalled();
     expect(generateExchangeEmbedding).not.toHaveBeenCalled();
+    expect(printed()).toContain(`Skipped ${MARKED_SID}.jsonl (marked DO NOT INDEX)`);
+    expect(printed().filter(line => line.startsWith('✅ Indexed session'))).toEqual([]);
   });
 
-  it('indexConversations checks the source, not an older archive copy', async () => {
+  it('indexSession checks the marked session itself, not the transcript of one of its subagents', async () => {
+    writeMarked();
+    const subagent = join('project-a', MARKED_SID, 'subagents', 'agent-abc123.jsonl');
+    mkdirSync(join(testDir, 'projects', 'project-a', MARKED_SID, 'subagents'), { recursive: true });
+    writeFileSync(join(testDir, 'projects', subagent), exchangeLines(MARKED_SID, 'a delegated question'), 'utf-8');
+    await indexSession(MARKED_SID, 1, false);
+    expect(rowCount(markedArchive)).toBe(0);
+    expect(rowCount(join(testDir, 'archive', subagent))).toBe(0);
+    expect(printed()).toContain(`Skipped ${MARKED_SID}.jsonl (marked DO NOT INDEX)`);
+  });
+
+  it.each([
+    ['indexConversations', () => indexConversations(undefined, undefined, 1, false)],
+    ['indexSession', () => indexSession(MARKED_SID, 1, false)],
+  ])('%s checks the source, not an older archive copy', async (_name, run) => {
     writeMarked();
     mkdirSync(join(testDir, 'archive', 'project-a'), { recursive: true });
     writeFileSync(markedArchive, exchangeLines(MARKED_SID, 'asked before the marker was added'), 'utf-8');
-    await indexConversations(undefined, undefined, 1, false);
+    await run();
     expect(rowCount(markedArchive)).toBe(0);
     expect(summarizeConversation).not.toHaveBeenCalled();
   });

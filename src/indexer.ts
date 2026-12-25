@@ -251,7 +251,8 @@ export async function indexSession(sessionId: string, concurrency: number = 1, n
 
     if (files.length > 0) {
       found = true;
-      const file = files[0];
+      // The files of a session's subagents have its ID in their path too: take the session itself.
+      const file = files.find(f => !isSubagentTranscript(f)) ?? files[0];
       const sourcePath = path.join(projectPath, file);
 
       const db = initDatabase();
