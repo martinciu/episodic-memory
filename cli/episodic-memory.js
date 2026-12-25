@@ -21,7 +21,7 @@ const args = process.argv.slice(3);
 // update wipes node_modules, and without this check the SessionStart sync hook
 // dies with a raw ERR_MODULE_NOT_FOUND until the MCP wrapper happens to
 // reinstall (#17). Help output stays dependency-free.
-const COMMANDS_NEEDING_DEPS = new Set(['index', 'search', 'show', 'stats', 'doctor', 'sync']);
+const COMMANDS_NEEDING_DEPS = new Set(['index', 'search', 'show', 'stats', 'doctor', 'sync', 'import-cursor-history']);
 
 function runScript(scriptPath, args) {
   return new Promise((resolve, reject) => {
