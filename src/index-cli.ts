@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { verifyIndex, repairIndex } from './verify.js';
+import { verifyIndex, repairIndex, countRepairable, printCorrupted } from './verify.js';
 import { indexSession, indexUnprocessed, indexConversations } from './indexer.js';
 import { initDatabase } from './db.js';
 import { getDbPath, getArchiveDir, statIfExists, getExcludedProjects } from './paths.js';
@@ -68,21 +68,31 @@ async function main() {
 
       case 'verify':
         console.log('Verifying conversation index...');
-        const issues = await verifyIndex();
+        const issues = await verifyIndex({ noSummaries });
 
         console.log('\n=== Verification Results ===');
-        console.log(`Missing summaries: ${issues.missing.length}`);
+        console.log(`Missing summaries: ${noSummaries ? 'not checked (--no-summaries)' : issues.missing.length}`);
         console.log(`Orphaned entries: ${issues.orphaned.length}`);
         console.log(`Outdated files: ${issues.outdated.length}`);
         console.log(`Corrupted files: ${issues.corrupted.length}`);
+        console.log(`Not in index: ${issues.unindexed.length}`);
+        const rowsToRemove = issues.stale.reduce((sum, s) => sum + s.rowsToRemove, 0);
+        const rowsToIndex = issues.stale.reduce((sum, s) => sum + s.rowsToIndex, 0);
+        console.log(`Out of step with the archive: ${issues.stale.length} conversations (${rowsToRemove} rows to remove, ${rowsToIndex} rows to index)`);
+        console.log(`Archive behind the index: ${issues.archiveBehind.length} (not an issue: left alone; the next sync updates them if the source still exists)`);
 
         if (issues.missing.length > 0) {
           console.log('\nMissing summaries:');
           issues.missing.forEach(m => console.log(`  ${m.path}`));
         }
 
-        if (issues.missing.length + issues.orphaned.length + issues.outdated.length + issues.corrupted.length > 0) {
-          console.log('\nRun with --repair to fix these issues.');
+        printCorrupted(issues);
+
+        const repairable = countRepairable(issues);
+        if (repairable > 0) {
+          console.log(`\nRun with --repair${noSummaries ? ' --no-summaries' : ''} to fix these issues.`);
+        }
+        if (repairable + issues.corrupted.length > 0) {
           process.exit(1);
         } else {
           console.log('\n✅ Index is healthy!');
@@ -91,12 +101,13 @@ async function main() {
 
       case 'repair':
         console.log('Verifying conversation index...');
-        const repairIssues = await verifyIndex();
+        const repairIssues = await verifyIndex({ noSummaries });
 
-        if (repairIssues.missing.length + repairIssues.orphaned.length + repairIssues.outdated.length > 0) {
-          await repairIndex(repairIssues);
+        if (countRepairable(repairIssues) > 0) {
+          await repairIndex(repairIssues, { noSummaries });
         } else {
-          console.log('✅ No issues to repair!');
+          printCorrupted(repairIssues);
+          console.log(repairIssues.corrupted.length > 0 ? '\nNothing else to repair.' : '✅ No issues to repair!');
         }
         break;
 
@@ -170,13 +181,13 @@ async function main() {
           const excluded = getExcludedProjects();
           const unexcluded = targets.filter(t => !excluded.includes(t));
           if (unexcluded.length > 0) {
-            // The archives are untouched, so the indexer's high-water mark for this
-            // project's archive files drops back to 0 on the next run and re-inserts
-            // everything, unless the project is also excluded from future indexing.
+            // The archives are untouched, so the next `index` run finds this project's
+            // conversations without rows and re-inserts everything, and `index --repair`
+            // does too, unless the project is also excluded from future indexing.
             console.log(
               'This prune is permanent only if you also add the project to `exclude.txt` ' +
-                'or `CONVERSATION_SEARCH_EXCLUDE_PROJECTS` — otherwise the next `index` run ' +
-                'will re-index it from the archives.'
+                'or `CONVERSATION_SEARCH_EXCLUDE_PROJECTS` — otherwise the next `index` or ' +
+                '`index --repair` run will re-index it from the archives.'
             );
           }
         }

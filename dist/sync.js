@@ -4,13 +4,14 @@ import { StringDecoder } from 'string_decoder';
 import { SUMMARIZER_CONTEXT_MARKER } from './constants.js';
 import { getExcludedProjects, findJsonlFiles, statIfExists } from './paths.js';
 import { formatErrorSentinel, isSubagentTranscript, shouldQueueForSummary } from './summary-sentinel.js';
-import { capExchangeForIndex, getMaxMessageBytes, isOversizeExchange } from './message-size.js';
+import { getMaxMessageBytes } from './message-size.js';
 const EXCLUSION_MARKERS = [
     '<INSTRUCTIONS-TO-EPISODIC-MEMORY>DO NOT INDEX THIS CHAT</INSTRUCTIONS-TO-EPISODIC-MEMORY>',
     'Only use NO_INSIGHTS_FOUND',
     SUMMARIZER_CONTEXT_MARKER,
 ];
 const MARKER_SCAN_CHUNK_BYTES = 1 << 20; // 1 MiB
+const RENAME_RETRIES = 4;
 /**
  * Stream and scan for any exclusion marker, carrying an overlap between
  * chunks so a marker split across a boundary is still found. A single
@@ -137,10 +138,29 @@ function copyIfNewer(src, dest) {
             return false; // Dest is current, skip
         }
     }
-    // Atomic copy: temp file + rename
+    // Atomic copy: temp file + rename. On Windows the rename throws (EPERM/EBUSY) while
+    // another process has the destination open; retry, then fall back to a direct copy,
+    // and always remove the temp file so a failure never leaves a full copy behind.
     const tempDest = dest + '.tmp.' + process.pid;
-    fs.copyFileSync(src, tempDest);
-    fs.renameSync(tempDest, dest); // Atomic on same filesystem
+    try {
+        fs.copyFileSync(src, tempDest);
+        for (let attempt = 0;; attempt++) {
+            try {
+                fs.renameSync(tempDest, dest); // Atomic on same filesystem
+                break;
+            }
+            catch (error) {
+                if (attempt >= RENAME_RETRIES) {
+                    fs.copyFileSync(src, dest);
+                    break;
+                }
+                Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100 * (attempt + 1));
+            }
+        }
+    }
+    finally {
+        fs.rmSync(tempDest, { force: true });
+    }
     // Preserve source mtime: harnesses without per-message timestamps (Cursor
     // agent transcripts) fall back to file mtime. Round up to the next whole
     // millisecond — utimes can't always represent the source's sub-millisecond
@@ -258,39 +278,29 @@ export async function syncConversations(sourceDir, destDir, options = {}) {
                 'indexing this run (copying and summaries still run). See the error above.');
         }
         if (embeddings) {
-            const { initDatabase, insertExchange } = await import('./db.js');
+            const { initDatabase } = await import('./db.js');
+            const { reconcileConversation } = await import('./reconcile.js');
             const { generateExchangeEmbedding } = embeddings;
             const db = initDatabase();
-            const maxMessageBytes = getMaxMessageBytes();
             let oversizeTruncated = 0;
+            let rowsRemoved = 0;
+            let rowsAdded = 0; // for the transcripts that had rows removed
             for (const file of filesToIndex) {
                 try {
                     // Check for DO NOT INDEX marker
                     if (shouldSkipConversation(file)) {
                         continue; // Skip indexing but file is already copied
                     }
-                    // High-water mark: index exchanges past the last line we've already
-                    // covered. Transcript JSONLs are append-only, so MAX(line_end) tells
-                    // us where to resume — without this, a grown transcript re-embeds
-                    // every exchange on every sync (#152). Ported from indexer.ts.
-                    const hw = db.prepare('SELECT COALESCE(MAX(line_end), 0) as maxLine FROM exchanges WHERE archive_path = ?').get(file);
-                    const maxIndexedLine = hw.maxLine;
+                    // The whole file is compared with its rows: an exchange still running at the
+                    // previous sync has grown since, so its row holds cut-off text and has to be
+                    // replaced. Unchanged rows aren't re-embedded (#152).
                     const project = path.basename(path.dirname(file));
                     const exchanges = await parseConversation(file, project, file);
-                    const newExchanges = maxIndexedLine > 0
-                        ? exchanges.filter(e => e.lineStart > maxIndexedLine)
-                        : exchanges;
-                    for (let exchange of newExchanges) {
-                        // Fork: truncate oversize messages BEFORE embedding instead of skipping
-                        // the exchange (#139) — skipping would also drop the assistant's reply.
-                        // insertExchange re-applies the cap as a backstop. See message-size.ts.
-                        if (isOversizeExchange(exchange, maxMessageBytes)) {
-                            oversizeTruncated++;
-                            exchange = capExchangeForIndex(exchange, maxMessageBytes);
-                        }
-                        const toolNames = exchange.toolCalls?.map(tc => tc.toolName);
-                        const embedding = await generateExchangeEmbedding(exchange.userMessage, exchange.assistantMessage, toolNames);
-                        insertExchange(db, exchange, embedding, toolNames);
+                    const { inserted, removed, truncated } = await reconcileConversation(db, file, exchanges, generateExchangeEmbedding);
+                    oversizeTruncated += truncated;
+                    if (removed > 0) {
+                        rowsRemoved += removed;
+                        rowsAdded += inserted;
                     }
                     result.indexed++;
                 }
@@ -301,8 +311,11 @@ export async function syncConversations(sourceDir, destDir, options = {}) {
                     });
                 }
             }
+            if (rowsRemoved > 0) {
+                console.log(`  Replaced outdated rows: ${rowsRemoved} removed, ${rowsAdded} indexed`);
+            }
             if (oversizeTruncated > 0) {
-                console.log(`  Truncated ${oversizeTruncated} oversize exchange(s) to ${maxMessageBytes} bytes per message (set EPISODIC_MEMORY_MAX_MESSAGE_BYTES to change; 0 disables) (#139)`);
+                console.log(`  Truncated ${oversizeTruncated} oversize exchange(s) to ${getMaxMessageBytes()} bytes per message (set EPISODIC_MEMORY_MAX_MESSAGE_BYTES to change; 0 disables) (#139)`);
             }
             db.close();
         }

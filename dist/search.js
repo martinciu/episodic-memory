@@ -2,7 +2,7 @@ import { initDatabase } from './db.js';
 import { initEmbeddings, generateQueryEmbedding } from './embeddings.js';
 import { isErroredSentinel } from './summary-sentinel.js';
 import fs from 'fs';
-import readline from 'readline';
+import { readLines } from './lines.js';
 /**
  * Distance penalty (L2, in the same units as vec.distance) added to a
  * sidechain row's score so that an equally-relevant main-thread exchange
@@ -249,13 +249,8 @@ export async function searchConversations(query, options = {}) {
 // Helper function to count lines in a file efficiently
 async function countLines(filePath) {
     try {
-        const fileStream = fs.createReadStream(filePath);
-        const rl = readline.createInterface({
-            input: fileStream,
-            crlfDelay: Infinity
-        });
         let count = 0;
-        for await (const line of rl) {
+        for await (const line of readLines(filePath)) {
             if (line.trim())
                 count++;
         }

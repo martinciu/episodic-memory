@@ -4,6 +4,7 @@ import {
   mkdirSync,
   writeFileSync,
   appendFileSync,
+  copyFileSync,
   rmSync,
   statSync,
   utimesSync,
@@ -12,6 +13,7 @@ import { join } from 'path';
 import { tmpdir } from 'os';
 import Database from 'better-sqlite3';
 import * as sqliteVec from 'sqlite-vec';
+import { insertExchange } from '../src/db.js';
 
 // Mock the embedding backend so no model loads and calls are counted. sync.ts
 // loads it via `await import('./embeddings.js')`, which vi.mock intercepts
@@ -59,7 +61,7 @@ function exchangeLines(seq: number, sessionId: string): string {
     assistantLine(seq, sessionId, `answer ${seq}`) + '\n';
 }
 
-describe('sync: high-water mark (#152 Part A)', () => {
+describe('sync: exchanges already indexed are not re-embedded (#152 Part A)', () => {
   let testDir: string;
   let sourceDir: string;
   let destDir: string;
@@ -135,6 +137,136 @@ describe('sync: high-water mark (#152 Part A)', () => {
     const newCalls = embedSpy.mock.calls.length - callsAfterFirstSync;
     // Only the appended exchange should be re-embedded — NOT all 3.
     expect(newCalls).toBe(1);
+  });
+});
+
+describe('sync: an exchange that grew between syncs', () => {
+  const sessionId = '019aff97-5651-71e0-80ec-b4f2c51095c3';
+  let testDir: string;
+  let sourceDir: string;
+  let destDir: string;
+  let dbPath: string;
+  let srcFile: string;
+  let destFile: string;
+  let mtime: number;
+
+  beforeEach(() => {
+    testDir = mkdtempSync(join(tmpdir(), 'episodic-memory-sync-grown-'));
+    sourceDir = join(testDir, 'source');
+    destDir = join(testDir, 'dest');
+    dbPath = join(testDir, 'test.db');
+    srcFile = join(sourceDir, 'project-a', `${sessionId}.jsonl`);
+    destFile = join(destDir, 'project-a', `${sessionId}.jsonl`);
+    mkdirSync(join(sourceDir, 'project-a'), { recursive: true });
+    process.env.TEST_DB_PATH = dbPath;
+    mtime = Date.now();
+    embedSpy.mockClear();
+  });
+
+  afterEach(() => {
+    delete process.env.TEST_DB_PATH;
+    rmSync(testDir, { recursive: true, force: true });
+  });
+
+  async function sync() {
+    const result = await syncConversations(sourceDir, destDir, { skipSummaries: true });
+    expect(result.errors).toEqual([]);
+    return result;
+  }
+
+  /** Append to the source and move its mtime forward, so the next sync copies it again. */
+  function grow(lines: string): void {
+    appendFileSync(srcFile, lines, 'utf-8');
+    mtime += 5000;
+    utimesSync(srcFile, new Date(mtime), new Date(mtime));
+  }
+
+  function withDb<T>(fn: (db: Database.Database) => T): T {
+    const db = new Database(dbPath);
+    sqliteVec.load(db);
+    try {
+      return fn(db);
+    } finally {
+      db.close();
+    }
+  }
+
+  function rows() {
+    return withDb(db => db.prepare(
+      `SELECT id, user_message, assistant_message, line_start, line_end
+       FROM exchanges WHERE archive_path = ? ORDER BY line_start`
+    ).all(destFile) as Array<{
+      id: string;
+      user_message: string;
+      assistant_message: string;
+      line_start: number;
+      line_end: number;
+    }>);
+  }
+
+  it('replaces a cut exchange with the full one, across several syncs', async () => {
+    writeFileSync(
+      srcFile,
+      userLine(1, sessionId, 'question 1') + '\n' + assistantLine(1, sessionId, 'part one') + '\n',
+      'utf-8'
+    );
+    await sync();
+
+    grow(assistantLine(1, sessionId, 'part two') + '\n');
+    const log = vi.spyOn(console, 'log');
+    await sync();
+    expect(log.mock.calls.flat()).toContain('  Replaced outdated rows: 1 removed, 1 indexed');
+    log.mockRestore();
+    grow(assistantLine(1, sessionId, 'part three') + '\n');
+    await sync();
+
+    expect(rows().map(r => r.assistant_message)).toEqual(['part one\n\npart two\n\npart three']);
+    expect(withDb(db => db.prepare('SELECT COUNT(*) AS n FROM vec_exchanges').get())).toEqual({ n: 1 });
+  });
+
+  it('corrects rows written by the old parser when the session grows', async () => {
+    copyFileSync(join(import.meta.dirname, 'fixtures', 'skill-invocation-conversation.jsonl'), srcFile);
+    await sync();
+
+    // What the parser from before the isMeta fix left behind: the skill body split off
+    // into a row of its own, each half with its own line range.
+    const splitPair = [
+      { id: 'old-prompt', userMessage: 'register as summarizer in agent-chat', lineStart: 1, lineEnd: 3 },
+      { id: 'old-skill-body', userMessage: 'Base directory for this skill: /Users/testuser/.claude/skills/agent-chat', lineStart: 5, lineEnd: 6 },
+    ];
+    withDb(db => {
+      db.prepare('DELETE FROM exchanges').run();
+      db.prepare('DELETE FROM vec_exchanges').run();
+      for (const row of splitPair) {
+        insertExchange(db, {
+          ...row,
+          project: 'project-a',
+          timestamp: '2026-09-10T10:00:00.000Z',
+          assistantMessage: 'old answer',
+          archivePath: destFile,
+        }, new Array(1024).fill(0));
+      }
+    });
+
+    grow(exchangeLines(2, sessionId));
+    await sync();
+
+    expect(rows().filter(r => r.user_message.startsWith('Base directory for this skill:'))).toEqual([]);
+    // To today's parser the 8-line fixture is one exchange, followed by the appended one.
+    expect(rows().map(r => [r.line_start, r.line_end])).toEqual([[1, 8], [9, 10]]);
+  });
+
+  it('does not touch a finished transcript whose file was not copied', async () => {
+    writeFileSync(srcFile, exchangeLines(1, sessionId), 'utf-8');
+    await sync();
+    withDb(db => db.prepare("UPDATE exchanges SET id = 'legacy'").run());
+    embedSpy.mockClear();
+
+    const result = await sync();
+
+    expect(result.copied).toBe(0);
+    expect(rows().map(r => r.id)).toEqual(['legacy']);
+    expect(embedSpy).not.toHaveBeenCalled();
   });
 });
 

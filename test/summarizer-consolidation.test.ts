@@ -9,6 +9,7 @@ import { query } from '@anthropic-ai/claude-agent-sdk';
 import {
   SummarizerSdkError,
   SummarizerTimeoutError,
+  NoSummaryError,
   resetMeteredApiWarningForTests,
   isResumeFailure,
   isProcessExitFailure,
@@ -62,6 +63,10 @@ function makeExchange(overrides: Partial<ConversationExchange> = {}): Conversati
     ...overrides,
   };
 }
+
+// 16 exchanges (>15) takes the hierarchical path: 2 chunks of 8.
+const ex16 = () => Array.from({ length: 16 }, (_, i) => makeExchange({ id: 'ex-' + i, sessionId: undefined }));
+const resultMsg = (fields: Record<string, unknown>) => asyncIterableFor([{ type: 'result', ...fields }]);
 
 const METERED_ENV = [
   'ANTHROPIC_API_KEY',
@@ -347,10 +352,6 @@ describe('3d/#104 — metered API cost guard', () => {
 describe('#20 — API errors never become summaries', () => {
   beforeEach(() => vi.mocked(query).mockReset());
 
-  // 16 exchanges (>15) takes the hierarchical path: 2 chunks of 8.
-  const ex16 = () => Array.from({ length: 16 }, (_, i) => makeExchange({ id: 'ex-' + i, sessionId: undefined }));
-  const resultMsg = (fields: Record<string, unknown>) => asyncIterableFor([{ type: 'result', ...fields }]);
-
   it('runSummarizerQuery throws on a non-error result whose text is an API error (#20)', async () => {
     const queryFn: SummarizerQueryFn = () =>
       resultMsg({ is_error: false, subtype: 'success', result: 'API Error: 500 {"type":"error"}' }) as any;
@@ -451,5 +452,50 @@ describe('#20 — API errors never become summaries', () => {
       const env = ((arg as { options: { env?: Record<string, string> } }).options.env) ?? {};
       expect(env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC).toBe('1');
     }
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// #33 — an empty result never becomes a summary
+// ─────────────────────────────────────────────────────────────────────────────
+describe('#33 — an empty result never becomes a summary', () => {
+  beforeEach(() => vi.mocked(query).mockReset());
+
+  const okResult = (result: string) => resultMsg({ is_error: false, subtype: 'success', result }) as any;
+
+  it('short path rejects on an empty result', async () => {
+    vi.mocked(query).mockImplementation(() => okResult(''));
+    await expect(summarizeConversation([makeExchange()])).rejects.toBeInstanceOf(NoSummaryError);
+    expect(vi.mocked(query)).toHaveBeenCalledTimes(1);
+  });
+
+  it('short path rejects when the stream ends without a result', async () => {
+    vi.mocked(query).mockImplementation(() => asyncIterableFor([]) as any);
+    await expect(summarizeConversation([makeExchange()])).rejects.toBeInstanceOf(NoSummaryError);
+    expect(vi.mocked(query)).toHaveBeenCalledTimes(1);
+  });
+
+  it('short path rejects on a whitespace-only summary', async () => {
+    vi.mocked(query).mockImplementation(() => okResult('<summary>  </summary>'));
+    await expect(summarizeConversation([makeExchange()])).rejects.toBeInstanceOf(NoSummaryError);
+    expect(vi.mocked(query)).toHaveBeenCalledTimes(1);
+  });
+
+  it('hierarchical summary throws when every chunk is empty', async () => {
+    vi.mocked(query).mockImplementation(() => okResult(''));
+    const rejection = summarizeConversation(ex16());
+    await expect(rejection).rejects.toThrow(/all chunks failed/);
+    await expect(rejection).rejects.toThrow('no <summary> content');
+    // Two chunk calls; synthesis never ran.
+    expect(vi.mocked(query)).toHaveBeenCalledTimes(2);
+  });
+
+  it('hierarchical synthesis falls back to the chunk summaries when it comes back empty', async () => {
+    vi.mocked(query)
+      .mockReturnValueOnce(okResult('<summary>part one</summary>'))
+      .mockReturnValueOnce(okResult('<summary>part two</summary>'))
+      .mockReturnValueOnce(okResult(''));
+    await expect(summarizeConversation(ex16())).resolves.toBe('part one part two');
+    expect(vi.mocked(query)).toHaveBeenCalledTimes(3);
   });
 });

@@ -328,6 +328,9 @@ describe.skipIf(process.platform === 'win32')('episodic-memory CLI dispatcher â€
     return spawnSync(process.execPath, [cliPath, ...args], {
       env: {
         ...process.env,
+        // import-cursor-history looks for Cursor's state.vscdb under
+        // os.homedir(), which CURSOR_HOME does not redirect.
+        HOME: pluginRoot,
         PATH: `${fakeBin}:${process.env.PATH}`,
         CLAUDE_PLUGIN_ROOT: pluginRoot,
         // Keep the spawned sync-cli inert (exits 0 immediately) so the happy
@@ -359,6 +362,13 @@ describe.skipIf(process.platform === 'win32')('episodic-memory CLI dispatcher â€
     const run = runCli(['sync', '--background']);
     expect(run.status).toBe(0);
     expect(run.stderr).toMatch(/Installing episodic-memory dependencies/);
+  });
+
+  it('runs the dependency check for import-cursor-history, which opens SQLite', () => {
+    writeFakeNpm('exit 1');
+    const run = runCli(['import-cursor-history']);
+    expect(run.status).toBe(1);
+    expect(run.stderr).toMatch(/episodic-memory: dependency install failed/);
   });
 
   it('does not run the install check for --help', () => {

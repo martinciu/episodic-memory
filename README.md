@@ -1,8 +1,8 @@
 # Episodic Memory
 
 > **Fork status**
-> This is a maintained fork of [obra/episodic-memory](https://github.com/obra/episodic-memory), tracking upstream releases (currently synced with upstream v1.6.0).
-> Differs from upstream: multilingual `Xenova/bge-m3` embeddings (1024 dimensions, CLS pooling) in place of the upstream English-only model; oversized messages are truncated rather than skipped at index time; `index prune` / `index vacuum`; self-healing CLI dependencies; honest similarity scores for text-only hits.
+> This is a maintained fork of [obra/episodic-memory](https://github.com/obra/episodic-memory), tracking upstream (currently synced with its main branch at a432bcb, 14 commits after v1.6.0).
+> Differs from upstream: multilingual `Xenova/bge-m3` embeddings (1024 dimensions, CLS pooling) in place of the upstream English-only model; oversized messages are truncated rather than skipped at index time; `index prune` / `index vacuum`; honest similarity scores for text-only hits.
 > Install from `episodic-memory@martinciu-forks` — not upstream's marketplace.
 
 Semantic search for Claude Code, Codex, Cursor, opencode, and Oh My Pi (OMP) conversations. Remember past discussions, decisions, and patterns.
@@ -385,8 +385,11 @@ Manual indexing tools for bulk operations and maintenance. See `episodic-memory 
 
 Common operations:
 - `--cleanup` - Index all unprocessed conversations
-- `--verify` - Check index health
-- `--repair` - Fix detected issues
+- `--verify` - Check index health without repairing anything. Besides missing summaries and orphaned, outdated or corrupted files, it reports conversations that are out of step with the archive or missing from the index. Exits 1 when there is something to repair or a file is corrupted. If a sync is running, it prints `sync already running` and exits 0 without a report.
+- `--repair` - Fix what `--verify` reports, except corrupted files, which it only lists. It replaces only the rows that changed, so it can be interrupted and run again: conversations it has finished stay repaired, and the next run does the rest.
+- `--no-summaries` - Works with both `--verify` and `--repair`: missing summaries aren't reported and no Claude calls are made. Put it after the command, as in `episodic-memory index --repair --no-summaries`.
+
+`--verify` and `--repair` leave conversations marked `DO NOT INDEX` (see [Excluding Conversations](#excluding-conversations)) alone: they aren't reported, summarized or indexed, and any rows they already have stay.
 
 ### `episodic-memory search`
 

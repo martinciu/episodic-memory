@@ -1,15 +1,72 @@
 import fs from 'fs';
 import path from 'path';
 import { parseConversation } from './parser.js';
-import { initDatabase, getAllExchanges, getFileLastIndexed } from './db.js';
+import { initDatabase } from './db.js';
+import { readLines } from './lines.js';
 import { getArchiveDir, getExcludedProjects, findJsonlFiles, statIfExists } from './paths.js';
+import { diffRows, loadIndexedTranscripts, reconcileConversation } from './reconcile.js';
 import { formatErrorSentinel, hasRealSummary, isErroredSentinel, isSubagentTranscript } from './summary-sentinel.js';
-export async function verifyIndex() {
+import { shouldSkipConversation } from './sync.js';
+/** The number of entries `repairIndex` can act on. */
+export function countRepairable(issues) {
+    return (issues.missing.length +
+        issues.orphaned.length +
+        issues.outdated.length +
+        issues.unindexed.length +
+        issues.stale.length);
+}
+/**
+ * The most lines any reader has seen in the file. Rows written on Node 24 and later, before
+ * readLines, were numbered with an extra line break at every U+2028 and U+2029. Counting
+ * those too keeps such rows from looking as if they lay past the end of the file.
+ */
+async function countLinesAtMost(filePath) {
+    let count = 0;
+    for await (const line of readLines(filePath)) {
+        count += 1 + (line.match(/[\u2028\u2029]/g)?.length ?? 0);
+    }
+    return count;
+}
+/** List the files that can't be read or parsed. Repair can do nothing for them. */
+export function printCorrupted(issues) {
+    if (issues.corrupted.length === 0)
+        return;
+    console.log('\n⚠️  Corrupted files (manual review needed):');
+    issues.corrupted.forEach(c => console.log(`  ${c.path}: ${c.error}`));
+}
+/**
+ * Whether the rows of a path that wasn't found in the archive may be deleted: its file is
+ * gone, its project is excluded, or it lies outside the archive.
+ */
+function isOrphaned(archivePath, archiveDir, excludedDirs) {
+    const folders = path.relative(archiveDir, archivePath).split(path.sep).slice(0, -1);
+    if (folders[0] === '..' || folders.some(folder => excludedDirs.has(folder)))
+        return true;
+    // Listing the archive skips folders it can't read, so ask for the file itself. Any
+    // error other than "gone" is thrown, which stops before repair deletes anything.
+    return statIfExists(archivePath) === null;
+}
+/** Why a main transcript needs a (new) summary, or null when it has one or is a deliberate skip. */
+function missingSummaryReason(conversationPath) {
+    const summaryPath = conversationPath.replace('.jsonl', '-summary.txt');
+    if (!fs.existsSync(summaryPath))
+        return 'No summary file';
+    // An error sentinel (#96) means a previous summarization failed. Verify treats it as
+    // "missing" so repair re-attempts it rather than reporting the conversation as healthy.
+    if (isErroredSentinel(fs.readFileSync(summaryPath, 'utf-8'))) {
+        return 'Previous summarization failed (error sentinel)';
+    }
+    return null;
+}
+export async function verifyIndex(options = {}) {
     const result = {
         missing: [],
         orphaned: [],
         outdated: [],
-        corrupted: []
+        corrupted: [],
+        unindexed: [],
+        stale: [],
+        archiveBehind: []
     };
     const archiveDir = getArchiveDir();
     // Track all files we find
@@ -18,12 +75,15 @@ export async function verifyIndex() {
     if (!fs.existsSync(archiveDir)) {
         return result;
     }
-    // Initialize database once for all checks
+    // Load every row id once; nothing below queries the database per file.
     const db = initDatabase();
+    const indexed = loadIndexedTranscripts(db);
+    db.close();
     const projects = fs.readdirSync(archiveDir);
     const excludedProjects = getExcludedProjects();
     const excludedDirSet = new Set(excludedProjects);
     let totalChecked = 0;
+    let marked = 0;
     for (const project of projects) {
         if (excludedProjects.includes(project)) {
             console.log("\nSkipping excluded project: " + project);
@@ -41,65 +101,74 @@ export async function verifyIndex() {
             }
             const conversationPath = path.join(projectPath, file);
             foundFiles.add(conversationPath);
-            const summaryPath = conversationPath.replace('.jsonl', '-summary.txt');
-            // Check for missing or errored summary. An error sentinel (#96) means a
-            // previous summarization failed — verify treats it as "missing" so repair
-            // re-attempts it rather than reporting the conversation as healthy.
-            // Subagent and workflow transcripts are never summarized (#31), so they
-            // are never "missing" a summary; the outdated/corrupted checks below
-            // still run for them.
-            if (!isSubagentTranscript(file)) {
-                if (!fs.existsSync(summaryPath)) {
-                    result.missing.push({ path: conversationPath, reason: 'No summary file' });
-                    continue;
-                }
-                if (isErroredSentinel(fs.readFileSync(summaryPath, 'utf-8'))) {
-                    result.missing.push({ path: conversationPath, reason: 'Previous summarization failed (error sentinel)' });
-                    continue;
-                }
-            }
-            // Check if file is outdated (modified after last_indexed)
-            const lastIndexed = getFileLastIndexed(db, conversationPath);
-            if (lastIndexed !== null) {
-                const fileStat = fs.statSync(conversationPath);
-                if (fileStat.mtimeMs > lastIndexed) {
-                    result.outdated.push({
-                        path: conversationPath,
-                        fileTime: fileStat.mtimeMs,
-                        dbTime: lastIndexed
-                    });
-                }
-            }
-            // Try parsing to detect corruption
+            // A file that can't be read or parsed is only ever corrupted: repair can do nothing
+            // for it, and the marker check below would take an unreadable file for a marked one.
+            let exchanges;
             try {
-                await parseConversation(conversationPath, project, conversationPath);
+                exchanges = await parseConversation(conversationPath, project, conversationPath);
             }
             catch (error) {
                 result.corrupted.push({
                     path: conversationPath,
                     error: error instanceof Error ? error.message : String(error)
                 });
+                continue;
             }
+            // Subagent and workflow transcripts are never summarized (#31), so they
+            // are never "missing" a summary. Neither is one without exchanges.
+            const missingReason = options.noSummaries || exchanges.length === 0 || isSubagentTranscript(file)
+                ? null
+                : missingSummaryReason(conversationPath);
+            const rows = indexed.get(conversationPath);
+            const unindexed = !rows && exchanges.length > 0;
+            const lastParsedLine = exchanges.reduce((last, e) => Math.max(last, e.lineEnd), 0);
+            const archiveBehind = rows !== undefined && rows.maxLineEnd > lastParsedLine && rows.maxLineEnd > (await countLinesAtMost(conversationPath));
+            const diff = rows && !archiveBehind ? diffRows(rows.ids, exchanges) : null;
+            const stale = diff !== null && diff.staleIds.length + diff.toInsert.length > 0;
+            // Modified after it was last indexed
+            const dbTime = rows?.lastIndexed ?? null;
+            const fileTime = dbTime === null ? 0 : fs.statSync(conversationPath).mtimeMs;
+            const outdated = dbTime !== null && fileTime > dbTime;
+            if (missingReason === null && !unindexed && !archiveBehind && !stale && !outdated)
+                continue;
+            // Marked DO NOT INDEX: leave it and any rows it has alone. Checked last, because
+            // this streams the whole file.
+            if (shouldSkipConversation(conversationPath)) {
+                marked++;
+                continue;
+            }
+            if (missingReason !== null)
+                result.missing.push({ path: conversationPath, reason: missingReason });
+            if (unindexed)
+                result.unindexed.push({ path: conversationPath });
+            if (archiveBehind)
+                result.archiveBehind.push({ path: conversationPath });
+            if (stale) {
+                result.stale.push({
+                    path: conversationPath,
+                    rowsToRemove: diff.staleIds.length,
+                    rowsToIndex: diff.toInsert.length
+                });
+            }
+            if (outdated)
+                result.outdated.push({ path: conversationPath, fileTime, dbTime });
         }
     }
     console.log(`Verified ${totalChecked} conversations.`);
+    console.log(`Marked DO NOT INDEX, so not reported: ${marked}`);
     // Check for orphaned database entries
-    const dbExchanges = getAllExchanges(db);
-    db.close();
-    for (const exchange of dbExchanges) {
-        if (!foundFiles.has(exchange.archivePath)) {
-            result.orphaned.push({
-                uuid: exchange.id,
-                path: exchange.archivePath
-            });
-        }
+    for (const [archivePath, { ids }] of indexed) {
+        if (foundFiles.has(archivePath) || !isOrphaned(archivePath, archiveDir, excludedDirSet))
+            continue;
+        for (const uuid of ids)
+            result.orphaned.push({ uuid, path: archivePath });
     }
     return result;
 }
-export async function repairIndex(issues) {
+export async function repairIndex(issues, options = {}) {
     console.log('Repairing index...');
     // To avoid circular dependencies, we import the indexer functions dynamically
-    const { initDatabase, insertExchange, deleteExchange } = await import('./db.js');
+    const { initDatabase, deleteExchange } = await import('./db.js');
     const { parseConversation } = await import('./parser.js');
     const { initEmbeddings, generateExchangeEmbedding } = await import('./embeddings.js');
     const { summarizeConversation } = await import('./summarizer.js');
@@ -110,21 +179,25 @@ export async function repairIndex(issues) {
         console.log(`Removing orphaned entry: ${orphan.uuid}`);
         deleteExchange(db, orphan.uuid);
     }
-    // Re-index missing and outdated conversations
-    const toReindex = [
-        ...issues.missing.map(m => m.path),
-        ...issues.outdated.map(o => o.path)
-    ];
+    // One work item per conversation, whatever categories it is in. Only a missing or
+    // outdated one gets a summary: being unindexed or stale says nothing about its summary.
+    const needsSummary = new Set([...issues.missing, ...issues.outdated].map(issue => issue.path));
+    const toRepair = new Set([
+        ...needsSummary,
+        ...(issues.unindexed ?? []).map(issue => issue.path),
+        ...(issues.stale ?? []).map(issue => issue.path)
+    ]);
+    const archiveBehind = new Set((issues.archiveBehind ?? []).map(issue => issue.path));
     let summaryFailures = 0;
     let keptPreviousSummary = 0;
-    for (const conversationPath of toReindex) {
+    let indexFailures = 0;
+    const archiveDir = getArchiveDir();
+    for (const conversationPath of toRepair) {
         console.log(`Re-indexing: ${conversationPath}`);
         try {
-            // Extract project name from path
-            const archiveDir = getArchiveDir();
-            const relativePath = conversationPath.replace(archiveDir + path.sep, '');
-            const project = relativePath.split(path.sep)[0];
-            // Parse conversation
+            // The same project value as sync stores. For a subagent transcript that is
+            // "subagents", while rows written by `index` hold the real project (#39).
+            const project = path.basename(path.dirname(conversationPath));
             const exchanges = await parseConversation(conversationPath, project, conversationPath);
             if (exchanges.length === 0) {
                 console.log(`  Skipped (no exchanges)`);
@@ -132,12 +205,15 @@ export async function repairIndex(issues) {
             }
             // Generate/update summary. Subagent and workflow transcripts are never
             // summarized (#31), even if one reaches here via `outdated`.
-            const projectRelative = path.relative(path.join(archiveDir, project), conversationPath);
+            const [, ...projectRelative] = path.relative(archiveDir, conversationPath).split(path.sep);
+            const summarize = !options.noSummaries &&
+                needsSummary.has(conversationPath) &&
+                !isSubagentTranscript(projectRelative.join(path.sep));
             // A summary failure never stops indexing (#20). It writes an error
             // sentinel so a later run retries (#96), but only when no real summary
             // exists: a failed refresh of an `outdated` conversation keeps the older
             // summary instead of replacing it with __ERRORED__.
-            if (!isSubagentTranscript(projectRelative)) {
+            if (summarize) {
                 const summaryPath = conversationPath.replace('.jsonl', '-summary.txt');
                 try {
                     const summary = await summarizeConversation(exchanges);
@@ -158,35 +234,38 @@ export async function repairIndex(issues) {
                     console.error(`  Summary failed for ${conversationPath}:`, error);
                 }
             }
-            // Index exchanges
-            for (const exchange of exchanges) {
-                const toolNames = exchange.toolCalls?.map(tc => tc.toolName);
-                const embedding = await generateExchangeEmbedding(exchange.userMessage, exchange.assistantMessage, toolNames);
-                insertExchange(db, exchange, embedding, toolNames);
+            // Reconciling would delete the rows that the archive copy doesn't reach.
+            if (archiveBehind.has(conversationPath)) {
+                console.log('  Rows left alone: the archive copy is older than the index');
+                continue;
             }
-            console.log(`  Indexed ${exchanges.length} exchanges`);
+            const { inserted, removed, unchanged } = await reconcileConversation(db, conversationPath, exchanges, generateExchangeEmbedding);
+            console.log(`  Indexed ${inserted} exchanges, removed ${removed} rows, ${unchanged} unchanged`);
         }
         catch (error) {
+            indexFailures++;
             console.error(`Failed to re-index ${conversationPath}:`, error);
         }
     }
     db.close();
-    // Report corrupted files (manual intervention needed)
-    if (issues.corrupted.length > 0) {
-        console.log('\n⚠️  Corrupted files (manual review needed):');
-        issues.corrupted.forEach(c => console.log(`  ${c.path}: ${c.error}`));
-    }
+    printCorrupted(issues);
     if (summaryFailures > 0) {
-        // Indexing stamps last_indexed, so a failed refresh that kept the previous
-        // summary is no longer visible to verifyIndex as outdated and is not
-        // retried automatically; surface it here instead of claiming success. The
-        // rest got an error sentinel, which the next verify --fix or sync retries.
+        // Indexing stamps last_indexed, so once it succeeds, a failed refresh that kept
+        // the previous summary no longer shows up as outdated and isn't retried; surface
+        // it here instead of claiming success. The rest got an error sentinel: the next
+        // --repair retries those at once, sync after the retry threshold (1 h by default).
         const noun = summaryFailures === 1 ? 'summary' : 'summaries';
         const retried = summaryFailures - keptPreviousSummary;
-        console.log(`⚠️  ${summaryFailures} ${noun} failed: ${retried} marked for retry by the next verify --fix or sync; ` +
-            `${keptPreviousSummary} kept the previous summary and won't be retried automatically.`);
+        console.log(`⚠️  ${summaryFailures} ${noun} failed: ${retried} will be retried by the next --repair, or by sync after an hour; ` +
+            `${keptPreviousSummary} kept the previous summary, which isn't retried once the conversation is indexed.`);
     }
-    else {
+    if (indexFailures > 0) {
+        const subject = indexFailures === 1
+            ? '1 conversation failed to index and keeps the rows it had'
+            : `${indexFailures} conversations failed to index and keep the rows they had`;
+        console.log(`⚠️  ${subject}. Run --repair again to retry.`);
+    }
+    if (summaryFailures === 0 && indexFailures === 0) {
         console.log('✅ Repair complete.');
     }
 }

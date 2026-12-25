@@ -52,16 +52,20 @@ COMMANDS:
   (default)      Index all conversations
   --cleanup      Process only unindexed conversations (fast, cheap)
   --session ID   Index specific session (used by hook)
-  --verify       Check index health
-  --repair       Fix detected issues
+  --verify       Check index health, including conversations that are out of
+                 step with the archive or missing from the index
+  --repair       Fix detected issues. Replaces only the changed rows; safe to
+                 interrupt and run again
   --rebuild      Delete DB and re-index everything (requires confirmation)
   --prune        Remove already-indexed projects (--excluded | --project <name>) [--dry-run]
   --vacuum       Shrink the database file (reclaim freed pages)
 
-OPTIONS:
+OPTIONS (put them after the command):
   --concurrency N    Parallel summarization (1-16, default: 1)
   -c N               Short form of --concurrency
-  --no-summaries     Skip AI summary generation (free, but no summaries in results)
+  --no-summaries     Skip AI summary generation (free, but no summaries in results).
+                     With --verify or --repair: no Claude calls, and missing
+                     summaries aren't reported
   --help, -h         Show this help
 
 EXAMPLES:
@@ -79,6 +83,10 @@ EXAMPLES:
 
   # Fix any issues found
   index-conversations --repair
+
+  # Check and fix without making summaries (no Claude calls)
+  index-conversations --verify --no-summaries
+  index-conversations --repair --no-summaries
 
   # Nuclear option (deletes everything, re-indexes)
   index-conversations --rebuild
