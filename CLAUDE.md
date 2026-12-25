@@ -68,7 +68,7 @@ Follow this every time:
    ```
 6. **GitHub release:**
    ```
-   awk '/^## \[X\.Y\.Z\]/,/^## \[/' CHANGELOG.md | sed '$d' | tail -n +2 > /tmp/notes.md
+   awk '/^## \[X\.Y\.Z\]/{f=1;next} /^## \[/{f=0} f' CHANGELOG.md > /tmp/notes.md
    gh release create vX.Y.Z --title "vX.Y.Z" --notes-file /tmp/notes.md
    ```
 7. **Bump the marketplace registry** (the load-bearing step that's easy to forget):
@@ -84,7 +84,7 @@ Follow this every time:
 
 ## Upstream sync
 
-Upstream (`obra/episodic-memory`) revived in September 2026 after a freeze since 2026-05-21. The fork was last synced at upstream v1.6.0. Pull changes in like this:
+Upstream (`obra/episodic-memory`) revived in September 2026 after a freeze since 2026-05-21. The fork was last synced at upstream a432bcb, 14 commits after v1.6.0. Pull changes in like this:
 
 1. `git fetch upstream` then `git merge upstream/main` — into a branch created off `main`
 2. Run the full test suite: `npm test`
@@ -128,6 +128,8 @@ src/
   indexer.ts             # incremental index from sources to vec_exchanges
   sync.ts / sync-cli.ts  # source→archive copy + index, with reentrancy guard
   summarizer.ts          # Claude Agent SDK calls; persistSession: false guard
+  reconcile.ts           # swaps a transcript's rows for a fresh parse; embeds first, then one transaction
+  verify.ts              # index --verify / --repair
   db.ts                  # schema + migrations (incl. cascade + embedding_version)
   paths.ts               # config/index/archive directory resolution
   parser.ts              # JSONL transcript → exchanges
