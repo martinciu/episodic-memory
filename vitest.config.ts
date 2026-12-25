@@ -10,8 +10,9 @@ export default defineConfig({
     setupFiles: ['test/setup.ts', 'test/setup-isolated-config.ts'],
     // bge-m3 (570M params) embeds noticeably slower on CPU than the original
     // bge-small — indexing fixtures in tests and beforeEach hooks needs more
-    // headroom than the stock 30s/10s.
-    testTimeout: 60000,
-    hookTimeout: 60000,
+    // headroom than the stock 30s/10s. CI runners need the most: one test there
+    // took 59 s and has timed out at 60.
+    testTimeout: 180000,
+    hookTimeout: 180000,
   },
 });
