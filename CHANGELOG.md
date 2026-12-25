@@ -46,6 +46,12 @@ The fork now sits on upstream v1.6.0. Everything in the upstream 1.5.0 and 1.6.0
 - Subagent and Workflow conversations are now searchable, ranked just below equally relevant main-thread matches. `--exclude-sidechains` restores main-thread-only search.
 - A wedged summarizer call is aborted after 120 s (`EPISODIC_MEMORY_SUMMARY_TIMEOUT_MS`). `EPISODIC_MEMORY_DISABLE_AUTO_SYNC=1` and `EPISODIC_MEMORY_SKIP_SUMMARIES=1` pause automatic indexing or just the summary pass.
 
+## [Unreleased]
+
+### Fixed
+
+- Native database installs now use the N-API-based `better-sqlite3` 13.x line, so switching Node versions no longer leaves an ABI-specific binding behind. This also avoids a Node 24.19-24.21 cleanup-hook crash caused by rebuilding the old 12.x addon from source. Install verification now performs a real sqlite-vec write and nearest-neighbor query, and the MCP integration test covers text search, vector search, and reading the returned archive.
+
 ## [1.6.0] - 2026-09-08
 
 Adds a fifth conversation source, an off switch for automatic syncing, and two fixes for real-world resource problems.

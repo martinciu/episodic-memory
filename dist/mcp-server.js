@@ -26862,6 +26862,7 @@ function extractOmpText(content) {
 function formatOmpConversationAsMarkdown(lines) {
   const metadata = {};
   const nodesById = /* @__PURE__ */ new Map();
+  const parentById = /* @__PURE__ */ new Map();
   let leafId;
   for (const line of lines) {
     let entry;
@@ -26875,6 +26876,9 @@ function formatOmpConversationAsMarkdown(lines) {
       metadata.cwd = entry.cwd || metadata.cwd;
       continue;
     }
+    if (entry.id) {
+      parentById.set(entry.id, entry.parentId ?? void 0);
+    }
     if (entry.type !== "message" || !entry.message || !entry.message.role || !entry.id) {
       continue;
     }
@@ -26884,11 +26888,13 @@ function formatOmpConversationAsMarkdown(lines) {
   const chain = [];
   const seen = /* @__PURE__ */ new Set();
   let currentId = leafId;
-  while (currentId && nodesById.has(currentId) && !seen.has(currentId)) {
+  while (currentId && parentById.has(currentId) && !seen.has(currentId)) {
     seen.add(currentId);
     const node = nodesById.get(currentId);
-    chain.push(node);
-    currentId = node.parentId ?? void 0;
+    if (node) {
+      chain.push(node);
+    }
+    currentId = parentById.get(currentId);
   }
   chain.reverse();
   let output = "# Conversation\n\n";

@@ -10,6 +10,8 @@ export interface VerificationResult {
   orphaned: Array<{ uuid: string; path: string }>;
   outdated: Array<{ path: string; fileTime: number; dbTime: number }>;
   corrupted: Array<{ path: string; error: string }>;
+  /** Archived conversations with a real summary but no rows in the index (e.g. after the database was rebuilt). */
+  unindexed: Array<{ path: string }>;
 }
 
 export async function verifyIndex(): Promise<VerificationResult> {
@@ -17,7 +19,8 @@ export async function verifyIndex(): Promise<VerificationResult> {
     missing: [],
     orphaned: [],
     outdated: [],
-    corrupted: []
+    corrupted: [],
+    unindexed: []
   };
 
   const archiveDir = getArchiveDir();
@@ -68,21 +71,27 @@ export async function verifyIndex(): Promise<VerificationResult> {
       // re-attempts it rather than reporting the conversation as healthy.
       // Subagent and workflow transcripts are never summarized (#31), so they
       // are never "missing" a summary; the outdated/corrupted checks below
-      // still run for them.
+      // still run for them. Their summaryContent stays empty, so they are not
+      // reported as unindexed either.
+      let summaryContent = '';
       if (!isSubagentTranscript(file)) {
         if (!fs.existsSync(summaryPath)) {
           result.missing.push({ path: conversationPath, reason: 'No summary file' });
           continue;
         }
-        if (isErroredSentinel(fs.readFileSync(summaryPath, 'utf-8'))) {
+        summaryContent = fs.readFileSync(summaryPath, 'utf-8');
+        if (isErroredSentinel(summaryContent)) {
           result.missing.push({ path: conversationPath, reason: 'Previous summarization failed (error sentinel)' });
           continue;
         }
       }
 
-      // Check if file is outdated (modified after last_indexed)
+      // Check if file is outdated (modified after last_indexed), or never indexed at all.
+      // An empty summary is the permanent-skip sentinel (#91): nothing to index there.
       const lastIndexed = getFileLastIndexed(db, conversationPath);
-      if (lastIndexed !== null) {
+      if (lastIndexed === null && summaryContent.length > 0) {
+        result.unindexed.push({ path: conversationPath });
+      } else if (lastIndexed !== null) {
         const fileStat = fs.statSync(conversationPath);
         if (fileStat.mtimeMs > lastIndexed) {
           result.outdated.push({
@@ -141,16 +150,18 @@ export async function repairIndex(issues: VerificationResult): Promise<void> {
     deleteExchange(db, orphan.uuid);
   }
 
-  // Re-index missing and outdated conversations
+  // Re-index missing and outdated conversations, and index the unindexed ones. An unindexed
+  // conversation already has its summary, so it is not summarized again.
   const toReindex = [
-    ...issues.missing.map(m => m.path),
-    ...issues.outdated.map(o => o.path)
+    ...issues.missing.map(m => ({ conversationPath: m.path, summarize: true })),
+    ...issues.outdated.map(o => ({ conversationPath: o.path, summarize: true })),
+    ...(issues.unindexed ?? []).map(u => ({ conversationPath: u.path, summarize: false }))
   ];
 
   let summaryFailures = 0;
   let keptPreviousSummary = 0;
 
-  for (const conversationPath of toReindex) {
+  for (const { conversationPath, summarize } of toReindex) {
     console.log(`Re-indexing: ${conversationPath}`);
     try {
       // Extract project name from path
@@ -173,7 +184,7 @@ export async function repairIndex(issues: VerificationResult): Promise<void> {
       // sentinel so a later run retries (#96), but only when no real summary
       // exists: a failed refresh of an `outdated` conversation keeps the older
       // summary instead of replacing it with __ERRORED__.
-      if (!isSubagentTranscript(projectRelative)) {
+      if (summarize && !isSubagentTranscript(projectRelative)) {
         const summaryPath = conversationPath.replace('.jsonl', '-summary.txt');
         try {
           const summary = await summarizeConversation(exchanges);
