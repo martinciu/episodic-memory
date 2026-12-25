@@ -60,7 +60,7 @@ COMMANDS:
   --prune        Remove already-indexed projects (--excluded | --project <name>) [--dry-run]
   --vacuum       Shrink the database file (reclaim freed pages)
 
-OPTIONS:
+OPTIONS (put them after the command):
   --concurrency N    Parallel summarization (1-16, default: 1)
   -c N               Short form of --concurrency
   --no-summaries     Skip AI summary generation (free, but no summaries in results).

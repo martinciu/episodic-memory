@@ -11,7 +11,7 @@ Search results pair your question with the work that answered it. This release a
 
 ### Fixed
 - **Skill instructions and image placeholders no longer replace your question.** Claude Code writes lines of its own into a transcript, such as the text of a skill that was called or `[Image: source: …]` after a pasted screenshot, and each one was indexed as if you had typed it. Your real question looked unanswered. On one machine about 10% of exchanges had a skill's instructions where the question should be. The context Codex injects between your prompt and the reply did the same and is fixed too. Such a line still opens an exchange of its own when it arrives before any question, for example at the start of a session (upstream #168; #26).
-- **Long answers are no longer cut off by a sync that ran midway.** If a sync read a conversation while an answer was still being written, the index kept only the first part, for good. On one machine this had cut short 2,152 exchanges in 1,322 conversations. Sync now replaces the partial exchange with the full one when the conversation grows; exchanges cut short earlier in conversations that have since finished need the repair below. opencode is the exception: a message that grows within one line of its export still goes unnoticed.
+- **Long answers are no longer cut off by a sync that ran midway.** If a sync read a conversation while an answer was still being written, the index kept only the first part, for good. On one machine this had cut short 2,152 exchanges in 1,322 conversations. Sync now replaces the partial exchange with the full one when the conversation grows; exchanges cut short earlier in conversations that have since finished need the repair below. Two exceptions remain. `index --cleanup` still skips an answer that grew; `index --repair` fixes it. An opencode answer that grows within one line of its export goes unnoticed by sync, `--verify` and `--repair`; only a full `index` run updates it.
 - **Switching Node versions no longer breaks the database module.** Native database installs now use the N-API-based `better-sqlite3` 13.x line, so switching Node versions no longer leaves an ABI-specific binding behind. This also avoids a Node 24.19-24.21 cleanup-hook crash caused by rebuilding the old 12.x addon from source. Install verification now performs a real sqlite-vec write and nearest-neighbor query, and the MCP integration test covers text search, vector search, and reading the returned archive (upstream #172; #24).
 - **Messages that contain a Unicode line separator (U+2028 or U+2029) are no longer lost.** On Node 24 and 26 such a message was left out of the index without an error, and the rows after it got other line numbers than on Node 22. Transcripts now read the same on every Node version, and the repair below adds the missing messages.
 - **A reply that isn't a summary is never saved as one.** The summarizer could carry out, or refuse, a task it found in the transcript, and that reply was stored as the summary for good. The transcript is now marked as a record to summarize, and a reply with no summary in it, including an empty one, counts as a failure and is retried later. Summaries already stored this way stay as they are (upstream #207; #33).
@@ -19,7 +19,8 @@ Search results pair your question with the work that answered it. This release a
 
 ### Changed
 - **`index --verify` finds more of what is wrong.** It now also reports conversations that are out of step with the archive, and conversations missing from the index altogether, subagent transcripts included. On one machine 65 conversations and 18 subagent transcripts were archived but not searchable (upstream #201; #26, #34).
-- **`index --repair` replaces only what changed.** It used to re-embed whole conversations and leave outdated rows next to the new ones. You can stop it and run it again: finished conversations stay repaired. Conversations that fail to index are now counted at the end, instead of being followed by "✅ Repair complete."
+- **`index --repair` replaces only what changed.** It used to re-embed whole conversations and leave outdated rows next to the new ones. You can stop it and run it again: finished conversations stay repaired. Conversations that fail to index are now counted at the end, instead of being followed by "✅ Repair complete." It no longer deletes the rows of a project folder it can't read, and it finds a conversation's rows through a new database index instead of scanning the whole table.
+- **Corrupted files are listed by name.** `--verify` printed only how many there were, and suggested a repair that can't fix them.
 - **`--no-summaries` now works with `--verify` and `--repair`.** Missing summaries aren't reported and no Claude calls are made. Before, both ignored it, so a repair made summaries for conversations that had none.
 - **Both leave `DO NOT INDEX` conversations alone.** They are not reported, summarized or indexed, and rows they already have stay. Before, `repair` summarized and indexed the ones without a summary.
 
@@ -27,6 +28,8 @@ Search results pair your question with the work that answered it. This release a
 The upgrade doesn't re-embed your index by itself: background sync corrects only conversations that change. For the older ones, run the repair once.
 
 Update the plugin to 1.6.0-martinciu.4 first, because older versions ignore `--no-summaries` here. The plugin puts no `episodic-memory` command on your PATH, so run its script with `node`. If you set `CLAUDE_CONFIG_DIR`, use that folder in place of `~/.claude`.
+
+If `--verify` or `--repair` prints `sync already running`, it did nothing: run it again once that sync has finished.
 
 1. Back up the database and check the index. The database path below is the default location; if you moved yours, use its path, because for a wrong one `sqlite3` can back up an empty database without an error. The copy lands in the current directory.
 
@@ -43,7 +46,7 @@ Update the plugin to 1.6.0-martinciu.4 first, because older versions ignore `--n
    node ~/.claude/plugins/cache/martinciu-forks/episodic-memory/1.6.0-martinciu.4/cli/episodic-memory.js index --repair --no-summaries
    ```
 
-On one machine with 43,000 rows there were about 14,800 rows to remove and 8,400 to index, an estimated 20 minutes to 3 hours of work. You can stop the repair and run it again. Background syncs skip while it runs and catch up afterwards. If either command prints `sync already running`, it did nothing: run it again once that sync has finished.
+On one machine with 43,000 rows there were about 14,800 rows to remove and 8,400 to index, an estimated 20 minutes to 3 hours of work. You can stop the repair and run it again. Background syncs skip while it runs and catch up afterwards.
 
 ### Also from upstream
 - Sessions from current Oh My Pi versions are indexed and displayed in full. They used to be left out of the index, or indexed with only their last part; the repair above picks up the old ones (upstream #175).
