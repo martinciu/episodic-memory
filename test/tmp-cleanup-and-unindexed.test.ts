@@ -91,7 +91,7 @@ describe('no orphan .tmp copies, unindexed conversations', () => {
     const conv = path.join(project, 'conv.jsonl');
     fs.writeFileSync(conv, toolUseConversation());
     fs.writeFileSync(conv.replace('.jsonl', '-summary.txt'), 'An existing summary');
-    // An empty summary is the permanent-skip sentinel: never reported as unindexed.
+    // No exchanges, so there is nothing to index: never reported as unindexed.
     fs.writeFileSync(path.join(project, 'empty.jsonl'), line({ type: 'summary', summary: 'x' }) + '\n');
     fs.writeFileSync(path.join(project, 'empty-summary.txt'), '');
 

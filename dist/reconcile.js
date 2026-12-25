@@ -1,9 +1,6 @@
 import { deleteExchange, insertExchange } from './db.js';
 import { capExchangeForIndex, getMaxMessageBytes, isOversizeExchange } from './message-size.js';
-/**
- * The rows of every transcript, by archive path. One query for the whole index:
- * archive_path has no database index, so a lookup per transcript is a full scan each.
- */
+/** The rows of every transcript, by archive path, read in one query. */
 export function loadIndexedTranscripts(db) {
     const rows = db
         .prepare('SELECT id, archive_path AS archivePath, line_end AS lineEnd, last_indexed AS lastIndexed FROM exchanges')
@@ -43,7 +40,7 @@ export function diffRows(rowIds, exchanges) {
  * DO NOT INDEX; neither is checked here.
  */
 export async function reconcileConversation(db, archivePath, exchanges, embed) {
-    // Nothing gets written, so don't pay for a lookup on the unindexed archive_path.
+    // An empty parse says nothing about the rows, so leave them and their last_indexed alone.
     if (exchanges.length === 0)
         return { inserted: 0, removed: 0, unchanged: 0, truncated: 0 };
     const rows = db

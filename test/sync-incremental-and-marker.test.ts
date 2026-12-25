@@ -61,7 +61,7 @@ function exchangeLines(seq: number, sessionId: string): string {
     assistantLine(seq, sessionId, `answer ${seq}`) + '\n';
 }
 
-describe('sync: high-water mark (#152 Part A)', () => {
+describe('sync: exchanges already indexed are not re-embedded (#152 Part A)', () => {
   let testDir: string;
   let sourceDir: string;
   let destDir: string;
@@ -213,7 +213,10 @@ describe('sync: an exchange that grew between syncs', () => {
     await sync();
 
     grow(assistantLine(1, sessionId, 'part two') + '\n');
+    const log = vi.spyOn(console, 'log');
     await sync();
+    expect(log.mock.calls.flat()).toContain('  Replaced outdated rows: 1 removed, 1 indexed');
+    log.mockRestore();
     grow(assistantLine(1, sessionId, 'part three') + '\n');
     await sync();
 

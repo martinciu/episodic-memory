@@ -85,6 +85,9 @@ CREATE INDEX idx_session_id ON exchanges(session_id);
 -- Project filtering
 CREATE INDEX idx_project ON exchanges(project);
 
+-- Rows of one transcript (sync, verify, repair)
+CREATE INDEX idx_archive_path ON exchanges(archive_path);
+
 -- Sidechain filtering
 CREATE INDEX idx_sidechain ON exchanges(is_sidechain);
 

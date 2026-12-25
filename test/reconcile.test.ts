@@ -6,7 +6,12 @@ import { tmpdir } from 'os';
 import type Database from 'better-sqlite3';
 
 import { initDatabase, insertExchange } from '../src/db.js';
-import { diffRows, reconcileConversation, type EmbedExchange } from '../src/reconcile.js';
+import {
+  diffRows,
+  loadIndexedTranscripts,
+  reconcileConversation,
+  type EmbedExchange,
+} from '../src/reconcile.js';
 import type { ConversationExchange, ToolCall } from '../src/types.js';
 
 const ARCHIVE_PATH = '/archive/project/session.jsonl';
@@ -63,6 +68,47 @@ describe('diffRows', () => {
       staleIds: [],
       unchanged: 0,
     });
+  });
+});
+
+describe('loadIndexedTranscripts', () => {
+  let testDir: string;
+  let db: Database.Database;
+
+  beforeEach(() => {
+    testDir = mkdtempSync(join(tmpdir(), 'em-reconcile-test-'));
+    process.env.TEST_DB_PATH = join(testDir, 'test.db');
+    db = initDatabase();
+  });
+
+  afterEach(() => {
+    db.close();
+    delete process.env.TEST_DB_PATH;
+    rmSync(testDir, { recursive: true, force: true });
+  });
+
+  function seed(e: ConversationExchange, lastIndexed: number | null): string {
+    insertExchange(db, e, vector());
+    db.prepare('UPDATE exchanges SET last_indexed = ? WHERE id = ?').run(lastIndexed, e.id);
+    return e.id;
+  }
+
+  it('gives all ids, the highest line end and the newest last_indexed of each transcript', () => {
+    const ids = [
+      seed(exchange(5, 6), null),
+      seed(exchange(7, 9), 2000),
+      seed(exchange(1, 2), 3000),
+      seed(exchange(3, 4), 1000),
+    ];
+    const otherIds = [
+      seed(exchange(1, 2, { archivePath: OTHER_PATH }), null),
+      seed(exchange(3, 4, { archivePath: OTHER_PATH }), null),
+    ];
+
+    expect(loadIndexedTranscripts(db)).toEqual(new Map([
+      [ARCHIVE_PATH, { ids: new Set(ids), maxLineEnd: 9, lastIndexed: 3000 }],
+      [OTHER_PATH, { ids: new Set(otherIds), maxLineEnd: 4, lastIndexed: null }],
+    ]));
   });
 });
 
@@ -142,6 +188,8 @@ describe('reconcileConversation', () => {
     const [first, second, added] = [exchange(1, 2), exchange(3, 4), exchange(5, 6)];
     seed(first, second);
     db.prepare('UPDATE exchanges SET embedding_version = 1 WHERE id = ?').run(first.id);
+    // Unlike the seeded zeros, so that vec_exchanges shows which rows were written.
+    embed.mockResolvedValue(new Array(1024).fill(0.5));
 
     const result = await reconcile([first, second, added]);
 
@@ -150,6 +198,11 @@ describe('reconcileConversation', () => {
     expect(rows()[0].embedding_version).toBe(1);
     expect(rows()[0].last_indexed).toBeGreaterThan(LONG_AGO);
     expect(rows()[1].last_indexed).toBeGreaterThan(LONG_AGO);
+    expect(Object.fromEntries(vectors().map(v => [v.id, v.embedding.readFloatLE(0)]))).toEqual({
+      [first.id]: 0,
+      [second.id]: 0,
+      [added.id]: 0.5,
+    });
   });
 
   it('changes nothing when the parse is empty', async () => {
@@ -213,6 +266,14 @@ describe('reconcileConversation', () => {
     expect(second).toEqual({ inserted: 0, removed: 0, unchanged: 1, truncated: 0 });
     expect(embed).toHaveBeenCalledTimes(1);
     expect(notices()).toBe(1);
+  });
+
+  it('finds the rows of a transcript through an index, not by scanning the table', () => {
+    const plan = db
+      .prepare('EXPLAIN QUERY PLAN SELECT id FROM exchanges WHERE archive_path = ?')
+      .all(ARCHIVE_PATH) as Array<{ detail: string }>;
+
+    expect(plan.map(step => step.detail).join()).toContain('idx_archive_path');
   });
 
   it('leaves other transcripts alone', async () => {

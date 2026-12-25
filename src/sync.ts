@@ -314,6 +314,8 @@ export async function syncConversations(
       const db = initDatabase();
 
       let oversizeTruncated = 0;
+      let rowsRemoved = 0;
+      let rowsAdded = 0; // for the transcripts that had rows removed
 
       for (const file of filesToIndex) {
         try {
@@ -327,8 +329,13 @@ export async function syncConversations(
           // replaced. Unchanged rows aren't re-embedded (#152).
           const project = path.basename(path.dirname(file));
           const exchanges = await parseConversation(file, project, file);
-          const { truncated } = await reconcileConversation(db, file, exchanges, generateExchangeEmbedding);
+          const { inserted, removed, truncated } =
+            await reconcileConversation(db, file, exchanges, generateExchangeEmbedding);
           oversizeTruncated += truncated;
+          if (removed > 0) {
+            rowsRemoved += removed;
+            rowsAdded += inserted;
+          }
 
           result.indexed++;
         } catch (error) {
@@ -337,6 +344,10 @@ export async function syncConversations(
             error: error instanceof Error ? error.message : String(error)
           });
         }
+      }
+
+      if (rowsRemoved > 0) {
+        console.log(`  Replaced outdated rows: ${rowsRemoved} removed, ${rowsAdded} indexed`);
       }
 
       if (oversizeTruncated > 0) {

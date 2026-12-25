@@ -24992,6 +24992,9 @@ function initDatabase() {
     CREATE INDEX IF NOT EXISTS idx_project ON exchanges(project)
   `);
   db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_archive_path ON exchanges(archive_path)
+  `);
+  db.exec(`
     CREATE INDEX IF NOT EXISTS idx_harness ON exchanges(harness)
   `);
   db.exec(`

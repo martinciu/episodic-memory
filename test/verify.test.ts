@@ -516,7 +516,7 @@ describe('repairIndex', () => {
       });
       const lines = logSpy.mock.calls.map(c => String(c[0]));
       expect(lines).toContain(
-        "⚠️  2 summaries failed: 1 marked for retry by the next verify --fix or sync; 1 kept the previous summary and won't be retried automatically."
+        "⚠️  2 summaries failed: 1 will be retried by the next --repair, or by sync after an hour; 1 kept the previous summary, which isn't retried once the conversation is indexed."
       );
       expect(lines).not.toContain('✅ Repair complete.');
     } finally {
@@ -805,8 +805,10 @@ describe('transcripts out of step with the index', () => {
   it('--no-summaries re-indexes an outdated transcript without refreshing its summary', async () => {
     const conversationPath = archive('project/outdated.jsonl', userAssistantLines(), 'A real summary');
     seedRows(conversationPath, [1, 2]);
-    const later = new Date(Date.now() + 60_000);
-    fs.utimesSync(conversationPath, later, later);
+    // The file keeps its old mtime, so only a new last_indexed makes the row current again.
+    const db = initDatabase();
+    db.prepare('UPDATE exchanges SET last_indexed = ?').run(LONG_AGO.getTime() - 1000);
+    db.close();
 
     const issues = await verifyIndex({ noSummaries: true });
     expect(issues.outdated.map(o => o.path)).toEqual([conversationPath]);
@@ -814,23 +816,25 @@ describe('transcripts out of step with the index', () => {
 
     expect(summarizeConversation).not.toHaveBeenCalled();
     expect(fs.readFileSync(summaryPathOf(conversationPath), 'utf-8')).toBe('A real summary');
+    expect(await verifyIndex({ noSummaries: true })).toEqual(NO_ISSUES);
   });
 
   it('keeps rows past the end of the archive file', async () => {
     const conversationPath = archive('project/behind.jsonl', userAssistantLines(), 'A real summary');
-    seedRows(conversationPath, [1, 6]);
+    // The row past the end comes second, so every row has to be looked at.
+    seedRows(conversationPath, [1, 2], [3, 9]);
 
     const issues = await verifyIndex();
     expect(issues).toEqual({ ...NO_ISSUES, archiveBehind: [{ path: conversationPath }] });
 
     await repairIndex(issues);
 
-    expect(rangesOf(conversationPath)).toEqual([[1, 6]]);
+    expect(rangesOf(conversationPath)).toEqual([[1, 2], [3, 9]]);
   });
 
   it('summarizes a missing transcript whose archive is behind, but keeps its rows', async () => {
     const conversationPath = archive('project/behind.jsonl', userAssistantLines());
-    seedRows(conversationPath, [1, 6]);
+    seedRows(conversationPath, [1, 2], [3, 9]);
 
     const issues = await verifyIndex();
     expect(issues).toEqual({
@@ -843,7 +847,7 @@ describe('transcripts out of step with the index', () => {
 
     expect(fs.readFileSync(summaryPathOf(conversationPath), 'utf-8')).toBe('Mock summary');
     expect(generateExchangeEmbedding).not.toHaveBeenCalled();
-    expect(rangesOf(conversationPath)).toEqual([[1, 6]]);
+    expect(rangesOf(conversationPath)).toEqual([[1, 2], [3, 9]]);
   });
 
   it('does not treat the last row of a file without a trailing newline as past the end', async () => {
@@ -902,6 +906,8 @@ describe('transcripts out of step with the index', () => {
   it('keeps finished repairs when one transcript fails, and a second run completes', async () => {
     const repaired = staleTranscript('one.jsonl', 'First question');
     const failing = staleTranscript('two.jsonl', 'Second question');
+    // Transcripts are repaired in name order, so this one comes after the failure.
+    const afterFailure = staleTranscript('z-three.jsonl', 'Third question');
     vi.mocked(generateExchangeEmbedding).mockImplementation(async userMessage => {
       if (userMessage === 'Second question') throw new Error('embedder down');
       return new Array(1024).fill(0.1);
@@ -912,6 +918,7 @@ describe('transcripts out of step with the index', () => {
 
     expect(rangesOf(repaired)).toEqual([[1, 4]]);
     expect(rangesOf(failing)).toEqual([[1, 2], [3, 4]]);
+    expect(rangesOf(afterFailure)).toEqual([[1, 4]]);
     expect(lines.at(-1)).toBe('⚠️  1 conversation failed to index and keeps the rows it had. Run --repair again to retry.');
     expect(lines).not.toContain('✅ Repair complete.');
 
@@ -944,6 +951,42 @@ describe('transcripts out of step with the index', () => {
       expect(lines).toContain('Marked DO NOT INDEX, so not reported: 0');
     } finally {
       spies.forEach(spy => spy.mockRestore());
+    }
+  });
+
+  it('does not report a transcript without exchanges as missing a summary', async () => {
+    archive('project/no-exchanges.jsonl', user('A question nobody answered') + '\n');
+
+    expect(await verifyIndex()).toEqual(NO_ISSUES);
+  });
+
+  // Root can read everything, so there the folder isn't unreadable.
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'fails instead of calling the rows of an unreadable project folder orphaned',
+    async () => {
+      const conversationPath = archive('project/locked.jsonl', userAssistantLines(), 'A real summary');
+      seedRows(conversationPath, [1, 2]);
+      const project = path.dirname(conversationPath);
+      fs.chmodSync(project, 0o000);
+      try {
+        await expect(verifyIndex()).rejects.toThrow(/EACCES/);
+      } finally {
+        fs.chmodSync(project, 0o755);
+      }
+      expect(await verifyIndex()).toEqual(NO_ISSUES);
+    }
+  );
+
+  it('reports the rows of an excluded project as orphaned, although its files exist', async () => {
+    const main = archive('excluded/main.jsonl', userAssistantLines(), 'A real summary');
+    seedRows(main, [1, 2]);
+
+    process.env.CONVERSATION_SEARCH_EXCLUDE_PROJECTS = 'excluded';
+    try {
+      const issues = await verifyIndex();
+      expect(issues.orphaned.map(o => o.path)).toEqual([main]);
+    } finally {
+      delete process.env.CONVERSATION_SEARCH_EXCLUDE_PROJECTS;
     }
   });
 

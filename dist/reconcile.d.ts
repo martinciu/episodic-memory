@@ -1,17 +1,18 @@
 /**
- * Bring a transcript's index rows in line with a fresh parse of it, touching
+ * Bring a transcript's index rows in line with a fresh parse of it, rewriting
  * only the difference.
  *
  * Comparing ids is enough: a row's id is derived from the transcript path and
  * the exchange's line range, and transcripts are append-only, so an id that is
  * still in the parse stands for the same lines of the file. An exchange that
- * grew, or that is now split differently, has a new id. The exception is
- * opencode, whose export rewrites a whole message on one line: its text can grow
- * without the id changing, and that goes unnoticed here.
+ * grew, or that is now split differently, has a new id. Text that changes within
+ * the same lines goes unnoticed here: opencode's export and
+ * `import-cursor-history --force` rewrite whole files, one message per line, and a
+ * parser change can read the same lines differently.
  *
  * All embeddings are computed before the transaction: embedding is async, which
- * a better-sqlite3 transaction can't span, and it can fail. No row may be
- * deleted unless its replacement is written in the same transaction.
+ * a better-sqlite3 transaction can't span, and it can fail. Stale rows are deleted
+ * only in the transaction that writes whatever replaces them.
  */
 import type Database from 'better-sqlite3';
 import type { ConversationExchange } from './types.js';
@@ -37,10 +38,7 @@ export interface IndexedTranscript {
     /** When a row of the transcript was last written; null when no row has a timestamp. */
     lastIndexed: number | null;
 }
-/**
- * The rows of every transcript, by archive path. One query for the whole index:
- * archive_path has no database index, so a lookup per transcript is a full scan each.
- */
+/** The rows of every transcript, by archive path, read in one query. */
 export declare function loadIndexedTranscripts(db: Database.Database): Map<string, IndexedTranscript>;
 export declare function diffRows(rowIds: ReadonlySet<string>, exchanges: ConversationExchange[]): RowDiff;
 /**

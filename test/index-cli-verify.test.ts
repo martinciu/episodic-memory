@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { spawnSync } from 'child_process';
 import { createHash } from 'crypto';
-import { existsSync, mkdtempSync, mkdirSync, rmSync, utimesSync, writeFileSync } from 'fs';
+import { chmodSync, existsSync, mkdtempSync, mkdirSync, rmSync, utimesSync, writeFileSync } from 'fs';
 import { fileURLToPath } from 'url';
 import { dirname, join } from 'path';
 import { tmpdir } from 'os';
@@ -132,9 +132,26 @@ describe('index-cli verify and repair', () => {
     expect(existsSync(summaryPathOf(archivePath))).toBe(false);
   });
 
+  // Root can read everything, so there the file isn't corrupted.
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('verify and repair name a corrupted file, and neither promises to repair it', () => {
+    const archivePath = archive('one.jsonl', [[1, 3]], 'A real summary');
+    chmodSync(archivePath, 0o000);
+
+    const verify = runIndexCli('verify');
+    expect(verify.stdout).toContain(`Corrupted files (manual review needed):\n  ${archivePath}: `);
+    expect(verify.stdout).not.toContain('Run with --repair');
+    expect(verify.stdout).not.toContain('Index is healthy');
+    expect(verify.status).toBe(1);
+
+    const repair = runIndexCli('repair');
+    expect(repair.stdout).toContain(`Corrupted files (manual review needed):\n  ${archivePath}: `);
+    expect(repair.stdout).not.toContain('No issues to repair');
+    expect(repair.status).toBe(0);
+  });
+
   // `repair` prints "No issues to repair" exactly when countRepairable is 0. Anything
   // above 0 loads the embedding model, so the count is tested instead of the command.
-  describe('repair does not say "No issues to repair" when only unindexed or stale entries exist', () => {
+  describe('countRepairable, which decides whether repair says "No issues to repair"', () => {
     const none: VerificationResult = {
       missing: [], orphaned: [], outdated: [], corrupted: [], unindexed: [], stale: [], archiveBehind: [],
     };

@@ -21,7 +21,8 @@ export interface VerificationResult {
   /**
    * Conversations with a row past the last line of their archive file: they were
    * indexed from a source newer than the archive copy. Not an issue, and their
-   * rows are left alone; the next sync refreshes the copy and reconciles them.
+   * rows are left alone; the next sync refreshes the copy and reconciles them, as
+   * long as the source still exists.
    */
   archiveBehind: Array<{ path: string }>;
 }
@@ -53,6 +54,25 @@ async function countLinesAtMost(filePath: string): Promise<number> {
     count += 1 + (line.match(/[\u2028\u2029]/g)?.length ?? 0);
   }
   return count;
+}
+
+/** List the files that can't be read or parsed. Repair can do nothing for them. */
+export function printCorrupted(issues: VerificationResult): void {
+  if (issues.corrupted.length === 0) return;
+  console.log('\n⚠️  Corrupted files (manual review needed):');
+  issues.corrupted.forEach(c => console.log(`  ${c.path}: ${c.error}`));
+}
+
+/**
+ * Whether the rows of a path that wasn't found in the archive may be deleted: its file is
+ * gone, its project is excluded, or it lies outside the archive.
+ */
+function isOrphaned(archivePath: string, archiveDir: string, excludedDirs: ReadonlySet<string>): boolean {
+  const folders = path.relative(archiveDir, archivePath).split(path.sep).slice(0, -1);
+  if (folders[0] === '..' || folders.some(folder => excludedDirs.has(folder))) return true;
+  // Listing the archive skips folders it can't read, so ask for the file itself. Any
+  // error other than "gone" is thrown, which stops before repair deletes anything.
+  return statIfExists(archivePath) === null;
 }
 
 /** Why a main transcript needs a (new) summary, or null when it has one or is a deliberate skip. */
@@ -136,9 +156,11 @@ export async function verifyIndex(options: VerifyOptions = {}): Promise<Verifica
       }
 
       // Subagent and workflow transcripts are never summarized (#31), so they
-      // are never "missing" a summary.
+      // are never "missing" a summary. Neither is one without exchanges.
       const missingReason =
-        options.noSummaries || isSubagentTranscript(file) ? null : missingSummaryReason(conversationPath);
+        options.noSummaries || exchanges.length === 0 || isSubagentTranscript(file)
+          ? null
+          : missingSummaryReason(conversationPath);
 
       const rows = indexed.get(conversationPath);
       const unindexed = !rows && exchanges.length > 0;
@@ -183,7 +205,7 @@ export async function verifyIndex(options: VerifyOptions = {}): Promise<Verifica
 
   // Check for orphaned database entries
   for (const [archivePath, { ids }] of indexed) {
-    if (foundFiles.has(archivePath)) continue;
+    if (foundFiles.has(archivePath) || !isOrphaned(archivePath, archiveDir, excludedDirSet)) continue;
     for (const uuid of ids) result.orphaned.push({ uuid, path: archivePath });
   }
 
@@ -227,7 +249,8 @@ export async function repairIndex(issues: VerificationResult, options: VerifyOpt
   for (const conversationPath of toRepair) {
     console.log(`Re-indexing: ${conversationPath}`);
     try {
-      // The same project value as sync stores, so that one transcript never gets mixed values.
+      // The same project value as sync stores. For a subagent transcript that is
+      // "subagents", while rows written by `index` hold the real project (#39).
       const project = path.basename(path.dirname(conversationPath));
       const exchanges = await parseConversation(conversationPath, project, conversationPath);
 
@@ -281,22 +304,18 @@ export async function repairIndex(issues: VerificationResult, options: VerifyOpt
 
   db.close();
 
-  // Report corrupted files (manual intervention needed)
-  if (issues.corrupted.length > 0) {
-    console.log('\n⚠️  Corrupted files (manual review needed):');
-    issues.corrupted.forEach(c => console.log(`  ${c.path}: ${c.error}`));
-  }
+  printCorrupted(issues);
 
   if (summaryFailures > 0) {
-    // Indexing stamps last_indexed, so a failed refresh that kept the previous
-    // summary is no longer visible to verifyIndex as outdated and is not
-    // retried automatically; surface it here instead of claiming success. The
-    // rest got an error sentinel, which the next verify --fix or sync retries.
+    // Indexing stamps last_indexed, so once it succeeds, a failed refresh that kept
+    // the previous summary no longer shows up as outdated and isn't retried; surface
+    // it here instead of claiming success. The rest got an error sentinel: the next
+    // --repair retries those at once, sync after the retry threshold (1 h by default).
     const noun = summaryFailures === 1 ? 'summary' : 'summaries';
     const retried = summaryFailures - keptPreviousSummary;
     console.log(
-      `⚠️  ${summaryFailures} ${noun} failed: ${retried} marked for retry by the next verify --fix or sync; ` +
-      `${keptPreviousSummary} kept the previous summary and won't be retried automatically.`
+      `⚠️  ${summaryFailures} ${noun} failed: ${retried} will be retried by the next --repair, or by sync after an hour; ` +
+      `${keptPreviousSummary} kept the previous summary, which isn't retried once the conversation is indexed.`
     );
   }
 
