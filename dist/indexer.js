@@ -7,6 +7,7 @@ import { summarizeConversation } from './summarizer.js';
 import { getArchiveDir, getExcludedProjects, getConversationSourceDirs, findJsonlFiles, statIfExists } from './paths.js';
 import { formatErrorSentinel, isSubagentTranscript, shouldQueueForSummary } from './summary-sentinel.js';
 import { capExchangeForIndex, getMaxMessageBytes, isOversizeExchange } from './message-size.js';
+import { shouldSkipConversation } from './sync.js';
 // Set max output tokens for Claude SDK (used by summarizer)
 process.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS = '20000';
 // Increase max listeners for concurrent API calls
@@ -99,6 +100,11 @@ export async function indexConversations(limitToProject, maxConversations, concu
                 }
                 if (exchanges.length === 0) {
                     console.log(`  Skipped ${file} (no exchanges)`);
+                    continue;
+                }
+                // Archived but not indexed, as in sync. Checked last: it streams the whole file.
+                if (shouldSkipConversation(sourcePath)) {
+                    console.log(`  Skipped ${file} (marked DO NOT INDEX)`);
                     continue;
                 }
                 toProcess.push({
@@ -210,6 +216,11 @@ export async function indexSession(sessionId, concurrency = 1, noSummaries = fal
                     db.close();
                     break;
                 }
+                if (exchanges.length > 0 && shouldSkipConversation(sourcePath)) {
+                    console.log(`Skipped ${file} (marked DO NOT INDEX)`);
+                    db.close();
+                    break;
+                }
                 if (exchanges.length > 0) {
                     // Generate summary (unless --no-summaries)
                     const summaryPath = archivePath.replace('.jsonl', '-summary.txt');
@@ -274,6 +285,7 @@ export async function indexUnprocessed(concurrency = 1, noSummaries = false) {
     const excludedProjects = getExcludedProjects();
     const excludedDirSet = new Set(excludedProjects);
     const unprocessed = [];
+    let marked = 0;
     // Collect all unprocessed conversations from all source dirs
     for (const sourceDir of sourceDirs) {
         const projects = fs.readdirSync(sourceDir);
@@ -307,6 +319,10 @@ export async function indexUnprocessed(concurrency = 1, noSummaries = false) {
                         : exchanges;
                     if (newExchanges.length === 0)
                         continue;
+                    if (shouldSkipConversation(sourcePath)) {
+                        marked++;
+                        continue;
+                    }
                     unprocessed.push({ project, file, sourcePath, archivePath, summaryPath, exchanges: newExchanges });
                 }
                 catch (error) {
@@ -316,6 +332,9 @@ export async function indexUnprocessed(concurrency = 1, noSummaries = false) {
             }
         }
     } // end sourceDir loop
+    if (marked > 0) {
+        console.log(`Marked DO NOT INDEX, so not indexed: ${marked}`);
+    }
     if (unprocessed.length === 0) {
         console.log('✅ All conversations are already processed!');
         db.close();

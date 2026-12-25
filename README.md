@@ -389,7 +389,7 @@ Common operations:
 - `--repair` - Fix what `--verify` reports, except corrupted files, which it only lists. It replaces only the rows that changed, so it can be interrupted and run again: conversations it has finished stay repaired, and the next run does the rest.
 - `--no-summaries` - Works with both `--verify` and `--repair`: missing summaries aren't reported and no Claude calls are made. Put it after the command, as in `episodic-memory index --repair --no-summaries`.
 
-`--verify` and `--repair` leave conversations marked `DO NOT INDEX` (see [Excluding Conversations](#excluding-conversations)) alone: they aren't reported, summarized or indexed, and any rows they already have stay.
+Conversations marked `DO NOT INDEX` (see [Excluding Conversations](#excluding-conversations)) are left alone by `--verify` and `--repair`, and by the commands that index: `--cleanup`, `--session`, `--rebuild` and `index` on its own. They aren't reported, summarized or indexed, and any rows they already have stay. `--rebuild` deletes the whole database first, so it removes those rows too.
 
 ### `episodic-memory search`
 
