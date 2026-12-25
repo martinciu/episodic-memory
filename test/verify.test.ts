@@ -5,6 +5,7 @@ import { suppressConsole } from './test-utils.js';
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
+import readline from 'readline';
 import { initDatabase, insertExchange } from '../src/db.js';
 import { ConversationExchange } from '../src/types.js';
 import { summarizeConversation } from '../src/summarizer.js';
@@ -853,12 +854,27 @@ describe('transcripts out of step with the index', () => {
     expect(await verifyIndex()).toEqual(NO_ISSUES);
   });
 
-  // Here the row ends on a line the parse ignores, so the file's lines do get counted.
-  it.each([
-    ['a last line without a trailing newline', 3, JSON.stringify({ type: 'summary', summary: 'x' })],
-    ['a U+2028 inside a string, which readline breaks on', 4, JSON.stringify({ type: 'summary', summary: 'x\u2028y' })]
-  ])('counts %s when looking for rows past the end', async (_label, lastLine, extra) => {
+  // In the next two tests the row ends on a line the parse ignores, so the file's lines do get counted.
+  it('counts a last line without a trailing newline when looking for rows past the end', async () => {
+    const extra = JSON.stringify({ type: 'summary', summary: 'x' });
     const conversationPath = archive('project/extra.jsonl', userAssistantLines() + '\n' + extra, 'A real summary');
+    seedRows(conversationPath, [1, 3]);
+
+    expect(await verifyIndex()).toEqual({
+      ...NO_ISSUES,
+      stale: [{ path: conversationPath, rowsToRemove: 1, rowsToIndex: 1 }]
+    });
+  });
+
+  it('counts lines as readline does in the running Node when looking for rows past the end', async () => {
+    const extra = JSON.stringify({ type: 'summary', summary: 'x\u2028y' });
+    const conversationPath = archive('project/extra.jsonl', userAssistantLines() + '\n' + extra, 'A real summary');
+    // 4 where readline breaks on U+2028, 3 in older Node versions, where it doesn't.
+    let lastLine = 0;
+    for await (const _line of readline.createInterface({ input: fs.createReadStream(conversationPath), crlfDelay: Infinity })) {
+      lastLine++;
+    }
+    expect(lastLine).toBeGreaterThan(2); // the last parsed line; up to there nothing is counted
     seedRows(conversationPath, [1, lastLine]);
 
     expect(await verifyIndex()).toEqual({

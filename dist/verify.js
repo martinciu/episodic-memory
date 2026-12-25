@@ -16,8 +16,9 @@ export function countRepairable(issues) {
         issues.stale.length);
 }
 /**
- * Count lines the way the parsers number them, by using the same reader: besides
- * \n, readline breaks on U+2028 and U+2029, which JSON leaves raw inside strings.
+ * Count lines with the reader the parsers number them with. Which line breaks it
+ * recognises besides \n depends on the Node version: newer ones also break on U+2028
+ * and U+2029, which JSON leaves raw inside strings.
  */
 async function countLines(filePath) {
     const lines = readline.createInterface({
