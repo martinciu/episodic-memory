@@ -4,7 +4,7 @@ import { StringDecoder } from 'string_decoder';
 import { SUMMARIZER_CONTEXT_MARKER } from './constants.js';
 import { getExcludedProjects, findJsonlFiles, statIfExists } from './paths.js';
 import { formatErrorSentinel, isSubagentTranscript, shouldQueueForSummary } from './summary-sentinel.js';
-import { capExchangeForIndex, getMaxMessageBytes, isOversizeExchange } from './message-size.js';
+import { getMaxMessageBytes } from './message-size.js';
 const EXCLUSION_MARKERS = [
     '<INSTRUCTIONS-TO-EPISODIC-MEMORY>DO NOT INDEX THIS CHAT</INSTRUCTIONS-TO-EPISODIC-MEMORY>',
     'Only use NO_INSIGHTS_FOUND',
@@ -278,10 +278,10 @@ export async function syncConversations(sourceDir, destDir, options = {}) {
                 'indexing this run (copying and summaries still run). See the error above.');
         }
         if (embeddings) {
-            const { initDatabase, insertExchange } = await import('./db.js');
+            const { initDatabase } = await import('./db.js');
+            const { reconcileConversation } = await import('./reconcile.js');
             const { generateExchangeEmbedding } = embeddings;
             const db = initDatabase();
-            const maxMessageBytes = getMaxMessageBytes();
             let oversizeTruncated = 0;
             for (const file of filesToIndex) {
                 try {
@@ -289,29 +289,13 @@ export async function syncConversations(sourceDir, destDir, options = {}) {
                     if (shouldSkipConversation(file)) {
                         continue; // Skip indexing but file is already copied
                     }
-                    // High-water mark: index exchanges past the last line we've already
-                    // covered. Transcript JSONLs are append-only, so MAX(line_end) tells
-                    // us where to resume — without this, a grown transcript re-embeds
-                    // every exchange on every sync (#152). Ported from indexer.ts.
-                    const hw = db.prepare('SELECT COALESCE(MAX(line_end), 0) as maxLine FROM exchanges WHERE archive_path = ?').get(file);
-                    const maxIndexedLine = hw.maxLine;
+                    // The whole file is compared with its rows: an exchange still running at the
+                    // previous sync has grown since, so its row holds cut-off text and has to be
+                    // replaced. Unchanged rows aren't re-embedded (#152).
                     const project = path.basename(path.dirname(file));
                     const exchanges = await parseConversation(file, project, file);
-                    const newExchanges = maxIndexedLine > 0
-                        ? exchanges.filter(e => e.lineStart > maxIndexedLine)
-                        : exchanges;
-                    for (let exchange of newExchanges) {
-                        // Fork: truncate oversize messages BEFORE embedding instead of skipping
-                        // the exchange (#139) — skipping would also drop the assistant's reply.
-                        // insertExchange re-applies the cap as a backstop. See message-size.ts.
-                        if (isOversizeExchange(exchange, maxMessageBytes)) {
-                            oversizeTruncated++;
-                            exchange = capExchangeForIndex(exchange, maxMessageBytes);
-                        }
-                        const toolNames = exchange.toolCalls?.map(tc => tc.toolName);
-                        const embedding = await generateExchangeEmbedding(exchange.userMessage, exchange.assistantMessage, toolNames);
-                        insertExchange(db, exchange, embedding, toolNames);
-                    }
+                    const { truncated } = await reconcileConversation(db, file, exchanges, generateExchangeEmbedding);
+                    oversizeTruncated += truncated;
                     result.indexed++;
                 }
                 catch (error) {
@@ -322,7 +306,7 @@ export async function syncConversations(sourceDir, destDir, options = {}) {
                 }
             }
             if (oversizeTruncated > 0) {
-                console.log(`  Truncated ${oversizeTruncated} oversize exchange(s) to ${maxMessageBytes} bytes per message (set EPISODIC_MEMORY_MAX_MESSAGE_BYTES to change; 0 disables) (#139)`);
+                console.log(`  Truncated ${oversizeTruncated} oversize exchange(s) to ${getMaxMessageBytes()} bytes per message (set EPISODIC_MEMORY_MAX_MESSAGE_BYTES to change; 0 disables) (#139)`);
             }
             db.close();
         }
