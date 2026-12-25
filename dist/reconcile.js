@@ -1,5 +1,27 @@
 import { deleteExchange, insertExchange } from './db.js';
 import { capExchangeForIndex, getMaxMessageBytes, isOversizeExchange } from './message-size.js';
+/**
+ * The rows of every transcript, by archive path. One query for the whole index:
+ * archive_path has no database index, so a lookup per transcript is a full scan each.
+ */
+export function loadIndexedTranscripts(db) {
+    const rows = db
+        .prepare('SELECT id, archive_path AS archivePath, line_end AS lineEnd, last_indexed AS lastIndexed FROM exchanges')
+        .iterate();
+    const transcripts = new Map();
+    for (const { id, archivePath, lineEnd, lastIndexed } of rows) {
+        const transcript = transcripts.get(archivePath);
+        if (!transcript) {
+            transcripts.set(archivePath, { ids: new Set([id]), maxLineEnd: lineEnd, lastIndexed });
+            continue;
+        }
+        transcript.ids.add(id);
+        transcript.maxLineEnd = Math.max(transcript.maxLineEnd, lineEnd);
+        if (lastIndexed !== null)
+            transcript.lastIndexed = Math.max(transcript.lastIndexed ?? lastIndexed, lastIndexed);
+    }
+    return transcripts;
+}
 export function diffRows(rowIds, exchanges) {
     // An empty parse says nothing about the rows, so it never makes them stale.
     if (exchanges.length === 0)
@@ -12,6 +34,14 @@ export function diffRows(rowIds, exchanges) {
         unchanged: rowIds.size - staleIds.length,
     };
 }
+/**
+ * Make the rows of `archivePath` match `exchanges`, a full parse of that transcript.
+ *
+ * The parse must be at least as new as the rows: a row it doesn't contain is
+ * deleted, so parsing an archive copy that is older than the indexed source
+ * would lose rows. Callers keep such transcripts away, and the ones marked
+ * DO NOT INDEX; neither is checked here.
+ */
 export async function reconcileConversation(db, archivePath, exchanges, embed) {
     // Nothing gets written, so don't pay for a lookup on the unindexed archive_path.
     if (exchanges.length === 0)
