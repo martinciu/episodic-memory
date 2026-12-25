@@ -1,13 +1,9 @@
 import fs from 'fs';
-import readline from 'readline';
 import path from 'path';
+import { readLines } from './lines.js';
 import crypto from 'crypto';
 async function detectConversationHarness(filePath) {
-    const fileStream = fs.createReadStream(filePath);
-    const rl = readline.createInterface({
-        input: fileStream,
-        crlfDelay: Infinity
-    });
+    const rl = readLines(filePath);
     for await (const line of rl) {
         if (!line.trim())
             continue;
@@ -88,11 +84,7 @@ function isInjectedMetaLine(msg) {
 }
 async function parseClaudeConversation(filePath, projectName, archivePath) {
     const exchanges = [];
-    const fileStream = fs.createReadStream(filePath);
-    const rl = readline.createInterface({
-        input: fileStream,
-        crlfDelay: Infinity
-    });
+    const rl = readLines(filePath);
     let lineNumber = 0;
     let currentExchange = null;
     const finalizeExchange = () => {
@@ -371,11 +363,7 @@ function extractOpencodeToolCalls(parts, fallbackTimestamp) {
 }
 async function parseOpencodeConversation(filePath, projectName, archivePath) {
     const exchanges = [];
-    const fileStream = fs.createReadStream(filePath);
-    const rl = readline.createInterface({
-        input: fileStream,
-        crlfDelay: Infinity
-    });
+    const rl = readLines(filePath);
     let lineNumber = 0;
     let sessionId;
     let cwd;
@@ -555,11 +543,7 @@ function extractOmpText(content) {
  */
 async function parseOmpConversation(filePath, projectName, archivePath) {
     const exchanges = [];
-    const fileStream = fs.createReadStream(filePath);
-    const rl = readline.createInterface({
-        input: fileStream,
-        crlfDelay: Infinity
-    });
+    const rl = readLines(filePath);
     let sessionId;
     let cwd;
     let headerTimestamp;
@@ -714,11 +698,7 @@ function splitCodexUserContent(content) {
 }
 async function parseCodexConversation(filePath, projectName, archivePath) {
     const exchanges = [];
-    const fileStream = fs.createReadStream(filePath);
-    const rl = readline.createInterface({
-        input: fileStream,
-        crlfDelay: Infinity
-    });
+    const rl = readLines(filePath);
     let lineNumber = 0;
     let sessionId;
     let cwd;
@@ -1017,11 +997,7 @@ function cursorProjectFromPath(filePath) {
 const UUID_PATTERN = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 async function parseCursorConversation(filePath, projectName, archivePath) {
     const exchanges = [];
-    const fileStream = fs.createReadStream(filePath);
-    const rl = readline.createInterface({
-        input: fileStream,
-        crlfDelay: Infinity
-    });
+    const rl = readLines(filePath);
     // Live Cursor transcripts carry no per-message timestamps; fall back to the
     // file mtime (preserved from the source by sync's copyIfNewer). Legacy
     // exports from import-cursor-history embed real per-message timestamps.

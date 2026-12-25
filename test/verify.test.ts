@@ -5,7 +5,6 @@ import { suppressConsole } from './test-utils.js';
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
-import readline from 'readline';
 import { initDatabase, insertExchange } from '../src/db.js';
 import { ConversationExchange } from '../src/types.js';
 import { summarizeConversation } from '../src/summarizer.js';
@@ -854,7 +853,7 @@ describe('transcripts out of step with the index', () => {
     expect(await verifyIndex()).toEqual(NO_ISSUES);
   });
 
-  // In the next two tests the row ends on a line the parse ignores, so the file's lines do get counted.
+  // The row ends on a line the parse ignores, so the file's lines do get counted.
   it('counts a last line without a trailing newline when looking for rows past the end', async () => {
     const extra = JSON.stringify({ type: 'summary', summary: 'x' });
     const conversationPath = archive('project/extra.jsonl', userAssistantLines() + '\n' + extra, 'A real summary');
@@ -866,21 +865,38 @@ describe('transcripts out of step with the index', () => {
     });
   });
 
-  it('counts lines as readline does in the running Node when looking for rows past the end', async () => {
-    const extra = JSON.stringify({ type: 'summary', summary: 'x\u2028y' });
-    const conversationPath = archive('project/extra.jsonl', userAssistantLines() + '\n' + extra, 'A real summary');
-    // 4 where readline breaks on U+2028, 3 in older Node versions, where it doesn't.
-    let lastLine = 0;
-    for await (const _line of readline.createInterface({ input: fs.createReadStream(conversationPath), crlfDelay: Infinity })) {
-      lastLine++;
-    }
-    expect(lastLine).toBeGreaterThan(2); // the last parsed line; up to there nothing is counted
-    seedRows(conversationPath, [1, lastLine]);
+  /** Three exchanges on lines 1-6; the second answer holds the given separator, which JSON leaves raw. */
+  function transcriptWith(separator: string): string {
+    return [
+      user('First'), assistant('One'),
+      user('Second'), assistant(`Two${separator}and a half`),
+      user('Third'), assistant('Three')
+    ].join('\n') + '\n';
+  }
 
-    expect(await verifyIndex()).toEqual({
+  it.each([['U+2028', '\u2028'], ['U+2029', '\u2029']])('keeps the rows of a transcript with %s in a message', async (_name, separator) => {
+    const conversationPath = archive('project/separator.jsonl', transcriptWith(separator), 'A real summary');
+    seedRows(conversationPath, [1, 2], [3, 4], [5, 6]);
+
+    expect(await verifyIndex()).toEqual(NO_ISSUES);
+  });
+
+  it('repairs rows numbered by a reader that broke lines on U+2028, instead of calling the archive behind', async () => {
+    const conversationPath = archive('project/separator.jsonl', transcriptWith('\u2028'), 'A real summary');
+    // On Node 24 and later the second exchange was dropped and the third moved a line down.
+    seedRows(conversationPath, [1, 2], [6, 7]);
+
+    const issues = await verifyIndex();
+    expect(issues).toEqual({
       ...NO_ISSUES,
-      stale: [{ path: conversationPath, rowsToRemove: 1, rowsToIndex: 1 }]
+      stale: [{ path: conversationPath, rowsToRemove: 1, rowsToIndex: 2 }]
     });
+
+    await repairIndex(issues);
+
+    expect(rangesOf(conversationPath)).toEqual([[1, 2], [3, 4], [5, 6]]);
+    expect(rowsOf(conversationPath)[1].user_message).toBe('Second');
+    expect(await verifyIndex()).toEqual(NO_ISSUES);
   });
 
   it('keeps finished repairs when one transcript fails, and a second run completes', async () => {

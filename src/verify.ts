@@ -1,8 +1,8 @@
 import fs from 'fs';
 import path from 'path';
-import readline from 'readline';
 import { parseConversation } from './parser.js';
 import { initDatabase } from './db.js';
+import { readLines } from './lines.js';
 import { getArchiveDir, getExcludedProjects, findJsonlFiles, statIfExists } from './paths.js';
 import { diffRows, loadIndexedTranscripts, reconcileConversation } from './reconcile.js';
 import { formatErrorSentinel, hasRealSummary, isErroredSentinel, isSubagentTranscript } from './summary-sentinel.js';
@@ -43,17 +43,15 @@ export function countRepairable(issues: VerificationResult): number {
 }
 
 /**
- * Count lines with the reader the parsers number them with. Which line breaks it
- * recognises besides \n depends on the Node version: newer ones also break on U+2028
- * and U+2029, which JSON leaves raw inside strings.
+ * The most lines any reader has seen in the file. Rows written on Node 24 and later, before
+ * readLines, were numbered with an extra line break at every U+2028 and U+2029. Counting
+ * those too keeps such rows from looking as if they lay past the end of the file.
  */
-async function countLines(filePath: string): Promise<number> {
-  const lines = readline.createInterface({
-    input: fs.createReadStream(filePath),
-    crlfDelay: Infinity
-  });
+async function countLinesAtMost(filePath: string): Promise<number> {
   let count = 0;
-  for await (const _line of lines) count++;
+  for await (const line of readLines(filePath)) {
+    count += 1 + (line.match(/[\u2028\u2029]/g)?.length ?? 0);
+  }
   return count;
 }
 
@@ -147,7 +145,7 @@ export async function verifyIndex(options: VerifyOptions = {}): Promise<Verifica
 
       const lastParsedLine = exchanges.reduce((last, e) => Math.max(last, e.lineEnd), 0);
       const archiveBehind =
-        rows !== undefined && rows.maxLineEnd > lastParsedLine && rows.maxLineEnd > (await countLines(conversationPath));
+        rows !== undefined && rows.maxLineEnd > lastParsedLine && rows.maxLineEnd > (await countLinesAtMost(conversationPath));
 
       const diff = rows && !archiveBehind ? diffRows(rows.ids, exchanges) : null;
       const stale = diff !== null && diff.staleIds.length + diff.toInsert.length > 0;

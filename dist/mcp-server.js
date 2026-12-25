@@ -6898,12 +6898,12 @@ var require_dist = __commonJS({
         throw new Error(`Unknown format "${name}"`);
       return f;
     };
-    function addFormats(ajv, list, fs5, exportName) {
+    function addFormats(ajv, list, fs6, exportName) {
       var _a3;
       var _b;
       (_a3 = (_b = ajv.opts.code).formats) !== null && _a3 !== void 0 ? _a3 : _b.formats = (0, codegen_1._)`require("ajv-formats/dist/formats").${exportName}`;
       for (const f of list)
-        ajv.addFormat(f, fs5[f]);
+        ajv.addFormat(f, fs6[f]);
     }
     module.exports = exports = formatsPlugin;
     Object.defineProperty(exports, "__esModule", { value: true });
@@ -25095,8 +25095,28 @@ function isErroredSentinel(content) {
 }
 
 // src/search.ts
+import fs4 from "fs";
+
+// src/lines.ts
 import fs3 from "fs";
-import readline from "readline";
+async function* readLines(filePath) {
+  let pending = "";
+  for await (const chunk of fs3.createReadStream(filePath, { encoding: "utf8" })) {
+    let start = 0;
+    for (let end = chunk.indexOf("\n"); end !== -1; end = chunk.indexOf("\n", start)) {
+      yield withoutCarriageReturn(pending + chunk.slice(start, end));
+      pending = "";
+      start = end + 1;
+    }
+    pending += chunk.slice(start);
+  }
+  if (pending) yield withoutCarriageReturn(pending);
+}
+function withoutCarriageReturn(line) {
+  return line.endsWith("\r") ? line.slice(0, -1) : line;
+}
+
+// src/search.ts
 var SIDECHAIN_DISTANCE_PENALTY = 0.05;
 function buildSearchFilters(options) {
   const parts = [];
@@ -25271,8 +25291,8 @@ async function searchConversations(query, options = {}) {
     const exchange = exchangeFromRow(row);
     const summaryPath = row.archive_path.replace(".jsonl", "-summary.txt");
     let summary;
-    if (fs3.existsSync(summaryPath)) {
-      const raw = fs3.readFileSync(summaryPath, "utf-8");
+    if (fs4.existsSync(summaryPath)) {
+      const raw = fs4.readFileSync(summaryPath, "utf-8");
       if (!isErroredSentinel(raw)) {
         summary = raw.trim();
       }
@@ -25290,13 +25310,8 @@ async function searchConversations(query, options = {}) {
 }
 async function countLines(filePath) {
   try {
-    const fileStream = fs3.createReadStream(filePath);
-    const rl = readline.createInterface({
-      input: fileStream,
-      crlfDelay: Infinity
-    });
     let count = 0;
-    for await (const line of rl) {
+    for await (const line of readLines(filePath)) {
       if (line.trim()) count++;
     }
     return count;
@@ -25306,7 +25321,7 @@ async function countLines(filePath) {
 }
 function getFileSizeInKB(filePath) {
   try {
-    const stats = fs3.statSync(filePath);
+    const stats = fs4.statSync(filePath);
     return Math.round(stats.size / 1024 * 10) / 10;
   } catch (error51) {
     return 0;
@@ -27262,7 +27277,7 @@ function formatCursorConversationAsMarkdown(lines) {
 var VERSION = "1.6.0-martinciu.4";
 
 // src/mcp-server.ts
-import fs4 from "fs";
+import fs5 from "fs";
 var SearchModeEnum = external_exports.enum(["vector", "text", "both"]);
 var ResponseFormatEnum = external_exports.enum(["markdown", "json"]);
 var SearchInputSchema = external_exports.object({
@@ -27441,10 +27456,10 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
     }
     if (name === "read") {
       const params = ShowConversationInputSchema.parse(args);
-      if (!fs4.existsSync(params.path)) {
+      if (!fs5.existsSync(params.path)) {
         throw new Error(`File not found: ${params.path}`);
       }
-      const jsonlContent = fs4.readFileSync(params.path, "utf-8");
+      const jsonlContent = fs5.readFileSync(params.path, "utf-8");
       const markdownContent = formatConversationAsMarkdown(
         jsonlContent,
         params.startLine,

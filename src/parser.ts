@@ -1,7 +1,7 @@
 import fs from 'fs';
-import readline from 'readline';
 import path from 'path';
 import { ConversationExchange, ConversationHarness, ToolCall } from './types.js';
+import { readLines } from './lines.js';
 import crypto from 'crypto';
 
 interface JSONLMessage {
@@ -93,11 +93,7 @@ interface ExchangeBuilder {
 }
 
 async function detectConversationHarness(filePath: string): Promise<ConversationHarness> {
-  const fileStream = fs.createReadStream(filePath);
-  const rl = readline.createInterface({
-    input: fileStream,
-    crlfDelay: Infinity
-  });
+  const rl = readLines(filePath);
 
   for await (const line of rl) {
     if (!line.trim()) continue;
@@ -193,11 +189,7 @@ async function parseClaudeConversation(
   archivePath: string
 ): Promise<ConversationExchange[]> {
   const exchanges: ConversationExchange[] = [];
-  const fileStream = fs.createReadStream(filePath);
-  const rl = readline.createInterface({
-    input: fileStream,
-    crlfDelay: Infinity
-  });
+  const rl = readLines(filePath);
 
   let lineNumber = 0;
   let currentExchange: ExchangeBuilder | null = null;
@@ -511,11 +503,7 @@ async function parseOpencodeConversation(
   archivePath: string
 ): Promise<ConversationExchange[]> {
   const exchanges: ConversationExchange[] = [];
-  const fileStream = fs.createReadStream(filePath);
-  const rl = readline.createInterface({
-    input: fileStream,
-    crlfDelay: Infinity
-  });
+  const rl = readLines(filePath);
 
   let lineNumber = 0;
   let sessionId: string | undefined;
@@ -722,11 +710,7 @@ async function parseOmpConversation(
   archivePath: string
 ): Promise<ConversationExchange[]> {
   const exchanges: ConversationExchange[] = [];
-  const fileStream = fs.createReadStream(filePath);
-  const rl = readline.createInterface({
-    input: fileStream,
-    crlfDelay: Infinity
-  });
+  const rl = readLines(filePath);
 
   let sessionId: string | undefined;
   let cwd: string | undefined;
@@ -902,11 +886,7 @@ async function parseCodexConversation(
   archivePath: string
 ): Promise<ConversationExchange[]> {
   const exchanges: ConversationExchange[] = [];
-  const fileStream = fs.createReadStream(filePath);
-  const rl = readline.createInterface({
-    input: fileStream,
-    crlfDelay: Infinity
-  });
+  const rl = readLines(filePath);
 
   let lineNumber = 0;
   let sessionId: string | undefined;
@@ -1231,11 +1211,7 @@ async function parseCursorConversation(
   archivePath: string
 ): Promise<ConversationExchange[]> {
   const exchanges: ConversationExchange[] = [];
-  const fileStream = fs.createReadStream(filePath);
-  const rl = readline.createInterface({
-    input: fileStream,
-    crlfDelay: Infinity
-  });
+  const rl = readLines(filePath);
 
   // Live Cursor transcripts carry no per-message timestamps; fall back to the
   // file mtime (preserved from the source by sync's copyIfNewer). Legacy
