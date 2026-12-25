@@ -23,15 +23,26 @@ Search results pair your question with the work that answered it. This release a
 - **Both leave `DO NOT INDEX` conversations alone.** They are not reported, summarized or indexed, and rows they already have stay. Before, `repair` summarized and indexed the ones without a summary.
 
 ### After upgrading: repair the rows already in your index
-The upgrade doesn't re-embed your index by itself: background sync corrects only conversations that change. For the older ones, back up the database and run the repair once:
+The upgrade doesn't re-embed your index by itself: background sync corrects only conversations that change. For the older ones, run the repair once.
 
-```
-sqlite3 ~/.config/superpowers/conversation-index/db.sqlite ".backup db-backup.sqlite"
-episodic-memory index --verify --no-summaries
-episodic-memory index --repair --no-summaries
-```
+Update the plugin to 1.6.0-martinciu.4 first, because older versions ignore `--no-summaries` here. The plugin puts no `episodic-memory` command on your PATH, so run its script with `node`. If you set `CLAUDE_CONFIG_DIR`, use that folder in place of `~/.claude`.
 
-`--verify` only reports, and shows how much there is to do. For an index of 43,000 rows, expect about 14,800 rows to be removed and 8,400 to be indexed, in 20 minutes to 3 hours. Check the "Orphaned entries" line first: as before, `--repair` deletes those rows, whose archive file is gone or whose project is now excluded. Background syncs skip while the repair runs and catch up afterwards. If either command prints `sync already running`, it did nothing: run it again once that sync has finished.
+1. Back up the database and check the index. The database path below is the default location; if you moved yours, use its path, because for a wrong one `sqlite3` can back up an empty database without an error. The copy lands in the current directory.
+
+   ```
+   sqlite3 ~/.config/superpowers/conversation-index/db.sqlite ".backup db-backup.sqlite"
+   node ~/.claude/plugins/cache/martinciu-forks/episodic-memory/1.6.0-martinciu.4/cli/episodic-memory.js index --verify --no-summaries
+   ```
+
+2. Read the report before going on. `--verify` changes no rows. When it finds something, it ends with `Error: Command failed with exit code 1`, twice; that is expected. Look at "Orphaned entries": as before, repair deletes those rows, whose archive file is gone or whose project is now excluded.
+
+3. Repair:
+
+   ```
+   node ~/.claude/plugins/cache/martinciu-forks/episodic-memory/1.6.0-martinciu.4/cli/episodic-memory.js index --repair --no-summaries
+   ```
+
+On one machine with 43,000 rows there were about 14,800 rows to remove and 8,400 to index, an estimated 20 minutes to 3 hours of work. You can stop the repair and run it again. Background syncs skip while it runs and catch up afterwards. If either command prints `sync already running`, it did nothing: run it again once that sync has finished.
 
 ### Also from upstream
 - Sessions from current Oh My Pi versions are indexed and displayed in full. They used to be left out of the index, or indexed with only their last part; the repair above picks up the old ones (upstream #175).
