@@ -25,6 +25,20 @@ export declare function migrateToolCallsCascade(db: Database.Database): void;
  * returns no hits for not-yet-migrated rows; text search is unaffected.
  */
 export declare function migrateVecDimension(db: Database.Database): void;
+/**
+ * Subagent transcripts lie in folders below their project's, and their rows used to be
+ * stored under the nearest folder's name, `subagents` or `wf_…`, not the project's (#39).
+ * Correct the project of such rows in place.
+ *
+ * It runs on every open, because an older plugin version may still be writing such rows.
+ * The name alone doesn't decide: a Codex session in a directory called `subagents` has that
+ * project rightly. A row is wrong only when its project is the name of its nearest folder
+ * and the first folder under the archive is another one.
+ *
+ * Returns the number of rows corrected. Never throws: a database that can't be corrected
+ * now (busy, full, …) must stay usable, and a later open tries again.
+ */
+export declare function correctSubagentProjects(db: Database.Database): number;
 export declare function initDatabase(): Database.Database;
 export declare function insertExchange(db: Database.Database, exchange: ConversationExchange, embedding: number[], toolNames?: string[]): void;
 export declare function getAllExchanges(db: Database.Database): Array<{

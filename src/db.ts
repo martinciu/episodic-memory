@@ -3,7 +3,7 @@ import { ConversationExchange } from './types.js';
 import path from 'path';
 import fs from 'fs';
 import * as sqliteVec from 'sqlite-vec';
-import { getDbPath } from './paths.js';
+import { getDbPath, getArchiveDir, archiveFolders } from './paths.js';
 import { EMBEDDING_VERSION, EMBEDDING_DIM } from './embedding-migration.js';
 import { truncateForIndex } from './message-size.js';
 
@@ -126,6 +126,57 @@ export function migrateVecDimension(db: Database.Database): void {
   db.exec('DROP TABLE vec_exchanges');
 }
 
+/**
+ * Subagent transcripts lie in folders below their project's, and their rows used to be
+ * stored under the nearest folder's name, `subagents` or `wf_…`, not the project's (#39).
+ * Correct the project of such rows in place.
+ *
+ * It runs on every open, because an older plugin version may still be writing such rows.
+ * The name alone doesn't decide: a Codex session in a directory called `subagents` has that
+ * project rightly. A row is wrong only when its project is the name of its nearest folder
+ * and the first folder under the archive is another one.
+ *
+ * Returns the number of rows corrected. Never throws: a database that can't be corrected
+ * now (busy, full, …) must stay usable, and a later open tries again.
+ */
+export function correctSubagentProjects(db: Database.Database): number {
+  let wrong: Array<{ id: string; stored: string; project: string }> = [];
+  try {
+    const candidates = db.prepare(
+      `SELECT id, project, archive_path AS archivePath FROM exchanges
+       WHERE project = 'subagents' OR project GLOB 'wf_*'`
+    ).all() as Array<{ id: string; project: string; archivePath: string }>;
+    if (candidates.length === 0) return 0; // getArchiveDir() would create the directory
+
+    const archiveDir = getArchiveDir();
+    wrong = candidates.flatMap(({ id, project: stored, archivePath }) => {
+      const folders = archiveFolders(archiveDir, archivePath);
+      return folders && folders.at(-1) === stored && folders[0] !== stored
+        ? [{ id, stored, project: folders[0] }]
+        : [];
+    });
+    if (wrong.length === 0) return 0;
+
+    const update = db.prepare('UPDATE exchanges SET project = ? WHERE id = ? AND project = ?');
+    // Counts what changed: another process may have corrected rows since they were read.
+    const corrected = db.transaction(() => wrong.reduce(
+      (changes, row) => changes + update.run(row.project, row.id, row.stored).changes, 0
+    )).immediate();
+
+    if (corrected > 0) {
+      console.error(`episodic-memory: corrected the project of ${corrected} subagent row(s)`);
+    }
+    return corrected;
+  } catch (error) {
+    const rows = wrong.length > 0 ? `${wrong.length} subagent row(s)` : 'subagent rows';
+    console.error(
+      `episodic-memory: could not correct the project of ${rows}, ` +
+      `will retry the next time the database is opened: ${error instanceof Error ? error.message : error}`
+    );
+    return 0;
+  }
+}
+
 export function initDatabase(): Database.Database {
   const dbPath = getDbPath();
 
@@ -233,6 +284,8 @@ export function initDatabase(): Database.Database {
   db.exec(`
     CREATE INDEX IF NOT EXISTS idx_tool_exchange ON tool_calls(exchange_id)
   `);
+
+  correctSubagentProjects(db);
 
   return db;
 }

@@ -24819,6 +24819,18 @@ function getSuperpowersDir() {
   }
   return ensureDir(dir);
 }
+function getArchiveDir() {
+  if (process.env.TEST_ARCHIVE_DIR) {
+    return ensureDir(process.env.TEST_ARCHIVE_DIR);
+  }
+  return ensureDir(path.join(getSuperpowersDir(), "conversation-archive"));
+}
+function archiveFolders(archiveDir, archivePath) {
+  const relative = path.relative(archiveDir, archivePath);
+  if (path.isAbsolute(relative)) return null;
+  const segments = relative.split(path.sep);
+  return segments[0] === ".." ? null : segments.slice(0, -1);
+}
 function getIndexDir() {
   return ensureDir(path.join(getSuperpowersDir(), "conversation-index"));
 }
@@ -24923,6 +24935,37 @@ function migrateVecDimension(db) {
   console.log(`Migrating vec_exchanges to ${EMBEDDING_DIM}-dim embeddings (stale vectors will be re-embedded in the background)...`);
   db.exec("DROP TABLE vec_exchanges");
 }
+function correctSubagentProjects(db) {
+  let wrong = [];
+  try {
+    const candidates = db.prepare(
+      `SELECT id, project, archive_path AS archivePath FROM exchanges
+       WHERE project = 'subagents' OR project GLOB 'wf_*'`
+    ).all();
+    if (candidates.length === 0) return 0;
+    const archiveDir = getArchiveDir();
+    wrong = candidates.flatMap(({ id, project: stored, archivePath }) => {
+      const folders = archiveFolders(archiveDir, archivePath);
+      return folders && folders.at(-1) === stored && folders[0] !== stored ? [{ id, stored, project: folders[0] }] : [];
+    });
+    if (wrong.length === 0) return 0;
+    const update = db.prepare("UPDATE exchanges SET project = ? WHERE id = ? AND project = ?");
+    const corrected = db.transaction(() => wrong.reduce(
+      (changes, row) => changes + update.run(row.project, row.id, row.stored).changes,
+      0
+    )).immediate();
+    if (corrected > 0) {
+      console.error(`episodic-memory: corrected the project of ${corrected} subagent row(s)`);
+    }
+    return corrected;
+  } catch (error51) {
+    const rows = wrong.length > 0 ? `${wrong.length} subagent row(s)` : "subagent rows";
+    console.error(
+      `episodic-memory: could not correct the project of ${rows}, will retry the next time the database is opened: ${error51 instanceof Error ? error51.message : error51}`
+    );
+    return 0;
+  }
+}
 function initDatabase() {
   const dbPath = getDbPath();
   const dbDir = path2.dirname(dbPath);
@@ -25009,6 +25052,7 @@ function initDatabase() {
   db.exec(`
     CREATE INDEX IF NOT EXISTS idx_tool_exchange ON tool_calls(exchange_id)
   `);
+  correctSubagentProjects(db);
   return db;
 }
 
