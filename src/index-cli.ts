@@ -3,7 +3,7 @@ import { verifyIndex, repairIndex, countRepairable, printCorrupted } from './ver
 import { indexSession, indexUnprocessed, indexConversations } from './indexer.js';
 import { initDatabase } from './db.js';
 import { getDbPath, getArchiveDir, statIfExists, getExcludedProjects, getExcludedPromptsPath } from './paths.js';
-import { pruneMatching, pruneProjects } from './prune.js';
+import { pruneExcluded, pruneMatching, pruneProjects } from './prune.js';
 import { addExcludedPrompt, loadExcludedPrompts, promptPrefixError } from './prompt-rules.js';
 import fs from 'fs';
 import path from 'path';
@@ -243,9 +243,10 @@ async function main() {
           break;
         }
         const projectIdx = process.argv.findIndex(a => a === '--project');
+        const fromExcludeList = process.argv.includes('--excluded');
         let targets: string[];
 
-        if (process.argv.includes('--excluded')) {
+        if (fromExcludeList) {
           targets = getExcludedProjects();
           if (targets.length === 0) {
             console.log('No excluded projects configured — nothing to prune.');
@@ -261,7 +262,9 @@ async function main() {
 
         console.log(`Pruning ${targets.length} project(s): ${targets.join(', ')}`);
         const pdb = initDatabase();
-        const res = pruneProjects(pdb, targets, { dryRun });
+        // The exclude list names folders too, as it does for sync; --project names a project.
+        const prune = fromExcludeList ? pruneExcluded : pruneProjects;
+        const res = prune(pdb, targets, { dryRun });
         pdb.close();
 
         console.log(`  exchanges  : ${res.exchangesDeleted}`);

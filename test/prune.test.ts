@@ -1,10 +1,10 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import Database from 'better-sqlite3';
 import { mkdtempSync, rmSync } from 'fs';
-import { join } from 'path';
+import { isAbsolute, join } from 'path';
 import { tmpdir } from 'os';
 import { initDatabase, insertExchange } from '../src/db.js';
-import { pruneMatching, pruneProjects } from '../src/prune.js';
+import { pruneExcluded, pruneMatching, pruneProjects } from '../src/prune.js';
 import type { ConversationExchange } from '../src/types.js';
 import { EMBEDDING_DIM } from '../src/embedding-migration.js';
 
@@ -35,13 +35,14 @@ describe('pruneProjects', () => {
 
   afterEach(() => {
     delete process.env.TEST_DB_PATH;
+    delete process.env.TEST_ARCHIVE_DIR;
     try {
       db.close();
       rmSync(testDir, { recursive: true, force: true });
     } catch {}
   });
 
-  function seed(id: string, project: string, tools: string[] = []): void {
+  function seed(id: string, project: string, tools: string[] = [], archivePath = `/archive/${id}.jsonl`): void {
     // insertExchange reads exchange.toolCalls; its 4th `toolNames` param is unused.
     const exchange: ConversationExchange = {
       id,
@@ -49,7 +50,7 @@ describe('pruneProjects', () => {
       timestamp: '2026-07-29T00:00:00.000Z',
       userMessage: `msg ${id}`,
       assistantMessage: 'reply',
-      archivePath: `/archive/${id}.jsonl`,
+      archivePath,
       lineStart: 1,
       lineEnd: 2,
       toolCalls: tools.map((toolName, i) => ({
@@ -162,6 +163,133 @@ describe('pruneProjects', () => {
 
     expect(result.exchangesDeleted).toBe(0);
     expect(counts()).toEqual(before);
+  });
+
+  it('matches the project name only', () => {
+    process.env.TEST_ARCHIVE_DIR = join(testDir, 'archive');
+    seed('codex', 'app', [], join(testDir, 'archive', '2026', '09', '12', 'rollout-x.jsonl'));
+
+    expect(pruneProjects(db, ['2026']).exchangesDeleted).toBe(0);
+    expect(counts().exchanges).toBe(1);
+  });
+});
+
+describe('pruneExcluded', () => {
+  const SESSION = '0b7e2a52-3f0e-4b1a-9c55-6d1f0f1e2a34';
+  const MAIN = join('proj', `${SESSION}.jsonl`);
+  const SUBAGENT = join('proj', SESSION, 'subagents', 'agent-abc123.jsonl');
+  const WORKFLOW = join('proj', SESSION, 'subagents', 'workflows', 'wf_12ab-34c', 'agent-def456.jsonl');
+  const CODEX = join('2026', '09', '12', 'rollout-x.jsonl');
+  let testDir: string;
+  let archiveDir: string;
+  let db: Database.Database;
+
+  beforeEach(() => {
+    testDir = mkdtempSync(join(tmpdir(), 'em-prune-excluded-'));
+    archiveDir = join(testDir, 'archive');
+    process.env.TEST_DB_PATH = join(testDir, 'test.db');
+    process.env.TEST_ARCHIVE_DIR = archiveDir;
+    db = initDatabase();
+  });
+
+  afterEach(() => {
+    delete process.env.TEST_DB_PATH;
+    delete process.env.TEST_ARCHIVE_DIR;
+    db.close();
+    rmSync(testDir, { recursive: true, force: true });
+  });
+
+  /** `file` is relative to the archive unless it is absolute. */
+  function seed(id: string, project: string, file: string, tools = 0): void {
+    insertExchange(db, {
+      id,
+      project,
+      timestamp: '2026-07-29T00:00:00.000Z',
+      userMessage: `msg ${id}`,
+      assistantMessage: 'reply',
+      archivePath: isAbsolute(file) ? file : join(archiveDir, file),
+      lineStart: 1,
+      lineEnd: 2,
+      toolCalls: Array.from({ length: tools }, (_, i) => ({
+        id: `${id}-tc${i}`,
+        exchangeId: id,
+        toolName: 'Read',
+        isError: false,
+        timestamp: '2026-07-29T00:00:00.000Z',
+      })),
+    } as ConversationExchange, EMBEDDING);
+  }
+
+  const ids = (table: string, column = 'id') =>
+    (db.prepare(`SELECT DISTINCT ${column} AS id FROM ${table} ORDER BY 1`).all() as { id: string }[]).map(r => r.id);
+
+  it('removes rows under an excluded folder at any depth', () => {
+    seed('main', 'proj', MAIN, 1);
+    seed('subagent', 'proj', SUBAGENT, 2);
+    seed('workflow', 'proj', WORKFLOW, 1);
+
+    const result = pruneExcluded(db, ['subagents']);
+
+    expect(result).toMatchObject({ exchangesDeleted: 2, toolCallsDeleted: 3, vectorsDeleted: 2, dryRun: false });
+    expect(ids('exchanges')).toEqual(['main']);
+    expect(ids('tool_calls', 'exchange_id')).toEqual(['main']);
+    expect(ids('vec_exchanges')).toEqual(['main']);
+  });
+
+  it('removes rows whose project has an excluded name', () => {
+    seed('codex', 'app', CODEX);
+    seed('other', 'proj', MAIN);
+
+    expect(pruneExcluded(db, ['app']).exchangesDeleted).toBe(1);
+    expect(ids('exchanges')).toEqual(['other']);
+  });
+
+  it('matches whole names, case included', () => {
+    seed('wildcard', 'projXa', join('projXa', 's.jsonl'));
+    seed('case', 'PROJ_A', join('PROJ_A', 's.jsonl'));
+    seed('longer', 'proj_a-old', join('proj_a-old', 's.jsonl'));
+    seed('exact', 'proj_a', join('proj_a', 's.jsonl'));
+
+    pruneExcluded(db, ['proj_a']);
+
+    expect(ids('exchanges')).toEqual(['case', 'longer', 'wildcard']);
+  });
+
+  it('ignores empty names', () => {
+    seed('unnamed', '', MAIN);
+    seed('named', 'app', CODEX);
+
+    expect(pruneExcluded(db, [''])).toMatchObject({ projects: [], exchangesDeleted: 0 });
+    expect(pruneExcluded(db, [])).toMatchObject({ projects: [], exchangesDeleted: 0 });
+    expect(ids('exchanges')).toEqual(['named', 'unnamed']);
+
+    expect(pruneExcluded(db, ['', 'app', ''])).toMatchObject({ projects: ['app'], exchangesDeleted: 1 });
+    expect(ids('exchanges')).toEqual(['unnamed']);
+  });
+
+  it('does not match folders outside the archive', () => {
+    seed('outside', 'other', '/elsewhere/secret/s.jsonl');
+    seed('inside', 'proj', MAIN);
+
+    expect(pruneExcluded(db, ['secret']).exchangesDeleted).toBe(0);
+    // The archive's own folder is above its root, not a folder of any transcript in it.
+    expect(pruneExcluded(db, ['archive']).exchangesDeleted).toBe(0);
+    expect(ids('exchanges')).toEqual(['inside', 'outside']);
+  });
+
+  it('dry run counts the same rows and deletes nothing', () => {
+    seed('main', 'proj', MAIN, 1);
+    seed('subagent', 'proj', SUBAGENT, 2);
+    seed('workflow', 'proj', WORKFLOW, 1);
+
+    const dry = pruneExcluded(db, ['subagents'], { dryRun: true });
+
+    expect(dry.dryRun).toBe(true);
+    expect(ids('exchanges')).toEqual(['main', 'subagent', 'workflow']);
+    expect(ids('vec_exchanges')).toEqual(['main', 'subagent', 'workflow']);
+    expect(ids('tool_calls', 'exchange_id')).toEqual(['main', 'subagent', 'workflow']);
+    expect(pruneExcluded(db, ['subagents'])).toEqual({ ...dry, dryRun: false });
+    expect(dry).toMatchObject({ exchangesDeleted: 2, toolCallsDeleted: 3, vectorsDeleted: 2 });
   });
 });
 

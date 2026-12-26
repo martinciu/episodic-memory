@@ -25,17 +25,23 @@ export interface PruneOptions {
     dryRun?: boolean;
 }
 /**
- * Remove every indexed row belonging to a set of projects.
- *
- * Sync and the indexing commands only skip the projects in `exclude.txt` /
- * CONVERSATION_SEARCH_EXCLUDE_PROJECTS (getExcludedProjects() in indexer.ts / sync.ts).
- * Adding a project to the exclude list therefore stops new rows appearing but leaves
- * everything already indexed in place and searchable, until `index --repair` removes it
- * as orphaned. In practice users only reach for the exclude list *after* something has
- * flooded the index, which is exactly the point at which it can no longer help — so
- * there needs to be a way to remove what is already there.
+ * Remove every indexed row belonging to a set of projects. It matches project names only,
+ * not the folders a transcript lies in.
  */
 export declare function pruneProjects(db: Database.Database, projects: string[], options?: PruneOptions): PruneResult;
+/**
+ * Remove every indexed row the exclude list (`exclude.txt` /
+ * CONVERSATION_SEARCH_EXCLUDE_PROJECTS) covers: rows of a transcript under an archive
+ * folder with a listed name, at any depth, which is what sync skips, and rows of a project
+ * with a listed name, which may come from a session's working directory and not a folder.
+ *
+ * Sync and the indexing commands only stop new rows appearing. Everything already indexed
+ * stays in place and searchable, until `index --repair` removes it as orphaned. In
+ * practice users only reach for the exclude list *after* something has flooded the index,
+ * which is exactly the point at which it can no longer help — so there needs to be a way
+ * to remove what is already there.
+ */
+export declare function pruneExcluded(db: Database.Database, excluded: string[], options?: PruneOptions): PruneResult;
 /**
  * Remove every indexed exchange whose user message starts with `prefix`.
  *

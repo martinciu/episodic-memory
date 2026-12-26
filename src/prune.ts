@@ -1,4 +1,5 @@
 import Database from 'better-sqlite3';
+import { getArchiveDir, isInExcludedFolder } from './paths.js';
 import { promptPrefixError } from './prompt-rules.js';
 
 interface PruneCounts {
@@ -94,15 +95,8 @@ function pruneWhere(
 }
 
 /**
- * Remove every indexed row belonging to a set of projects.
- *
- * Sync and the indexing commands only skip the projects in `exclude.txt` /
- * CONVERSATION_SEARCH_EXCLUDE_PROJECTS (getExcludedProjects() in indexer.ts / sync.ts).
- * Adding a project to the exclude list therefore stops new rows appearing but leaves
- * everything already indexed in place and searchable, until `index --repair` removes it
- * as orphaned. In practice users only reach for the exclude list *after* something has
- * flooded the index, which is exactly the point at which it can no longer help — so
- * there needs to be a way to remove what is already there.
+ * Remove every indexed row belonging to a set of projects. It matches project names only,
+ * not the folders a transcript lies in.
  */
 export function pruneProjects(
   db: Database.Database,
@@ -125,6 +119,38 @@ export function pruneProjects(
 
   const placeholders = projects.map(() => '?').join(',');
   return { projects, ...pruneWhere(db, `project IN (${placeholders})`, projects, options) };
+}
+
+/**
+ * Remove every indexed row the exclude list (`exclude.txt` /
+ * CONVERSATION_SEARCH_EXCLUDE_PROJECTS) covers: rows of a transcript under an archive
+ * folder with a listed name, at any depth, which is what sync skips, and rows of a project
+ * with a listed name, which may come from a session's working directory and not a folder.
+ *
+ * Sync and the indexing commands only stop new rows appearing. Everything already indexed
+ * stays in place and searchable, until `index --repair` removes it as orphaned. In
+ * practice users only reach for the exclude list *after* something has flooded the index,
+ * which is exactly the point at which it can no longer help — so there needs to be a way
+ * to remove what is already there.
+ */
+export function pruneExcluded(
+  db: Database.Database,
+  excluded: string[],
+  options: PruneOptions = {}
+): PruneResult {
+  // `a,,b` in the environment variable yields an empty name. It must not select anything.
+  const names = excluded.filter(name => name !== '');
+  if (names.length === 0) return pruneProjects(db, names, options);
+
+  const archiveDir = getArchiveDir();
+  const folders = new Set(names);
+  db.function('in_excluded_folder', (archivePath: string) =>
+    isInExcludedFolder(archiveDir, archivePath, folders) ? 1 : 0
+  );
+
+  const placeholders = names.map(() => '?').join(',');
+  const where = `project IN (${placeholders}) OR in_excluded_folder(archive_path)`;
+  return { projects: names, ...pruneWhere(db, where, names, options) };
 }
 
 /**
