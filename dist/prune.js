@@ -12,10 +12,14 @@ function pruneWhere(db, where, params, { dryRun = false }) {
         .prepare(`SELECT COUNT(*) AS n FROM tool_calls
        WHERE exchange_id IN (SELECT id FROM exchanges WHERE ${where})`)
         .get(...params);
+    // Not every row has a vector: some wait for one after the vector table was rebuilt.
+    const vectorRow = db
+        .prepare(`SELECT COUNT(*) AS n FROM exchanges WHERE id IN (SELECT id FROM vec_exchanges) AND (${where})`)
+        .get(...params);
     const result = {
         exchangesDeleted: ids.length,
         toolCallsDeleted: toolRow.n,
-        vectorsDeleted: ids.length,
+        vectorsDeleted: vectorRow.n,
         bytesFreed: sizeRow.bytes,
         dryRun,
     };
@@ -88,7 +92,7 @@ export function pruneProjects(db, projects, options = {}) {
  * alone isn't kept out by them: removed here, it can be indexed again.
  */
 export function pruneExcluded(db, excluded, options = {}) {
-    // `a,,b` in the environment variable yields an empty name. It must not select anything.
+    // An empty name must not select anything.
     const names = excluded.filter(name => name !== '');
     if (names.length === 0)
         return pruneProjects(db, names, options);
@@ -96,7 +100,7 @@ export function pruneExcluded(db, excluded, options = {}) {
     const folders = new Set(names);
     db.function('in_excluded_folder', (archivePath) => isInExcludedFolder(archiveDir, archivePath, folders) ? 1 : 0);
     const placeholders = names.map(() => '?').join(',');
-    const where = `project IN (${placeholders}) OR in_excluded_folder(archive_path)`;
+    const where = `(project IN (${placeholders}) OR in_excluded_folder(archive_path))`;
     return { projects: names, ...pruneWhere(db, where, names, options) };
 }
 /**

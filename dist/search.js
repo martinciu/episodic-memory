@@ -168,8 +168,9 @@ export async function searchConversations(query, options = {}) {
         // vec0 picks the k nearest rows before an ordinary WHERE clause runs, so a
         // narrow filter could leave none of them. Handing it the ids that pass the
         // filters makes it pick the nearest among those. Only ids that have a vector
-        // may be among them: in sqlite-vec 0.1.9, one that has none (a row waiting
-        // to be re-embedded) makes the whole search return nothing.
+        // may be among them: in sqlite-vec 0.1.9, one that has none (a row not yet
+        // re-embedded after the vector table was rebuilt for a new dimension) makes
+        // the whole search return nothing.
         // We still over-fetch and trim after the final ordering, because the
         // sidechain de-rank can move a main-thread row from outside the nearest
         // `limit` into them.

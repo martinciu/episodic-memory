@@ -114,30 +114,39 @@ export function migrateVecDimension(db) {
 /**
  * Subagent transcripts lie in folders below their project's, and their rows used to be
  * stored under the nearest folder's name, `subagents` or `wf_…`, not the project's (#39).
- * Correct the project of such rows in place.
+ * Find the rows that still are.
  *
- * It runs on every open, because an older plugin version may still be writing such rows.
  * The name alone doesn't decide: a Codex session in a directory called `subagents` has that
  * project rightly. A row is wrong only when its project is the name of its nearest folder
  * and the first folder under the archive is another one.
+ */
+export function findMisnamedSubagentRows(db) {
+    const candidates = db.prepare(`SELECT id, project, archive_path AS archivePath FROM exchanges
+     WHERE project = 'subagents' OR project GLOB 'wf_*'`).all();
+    if (candidates.length === 0)
+        return []; // getArchiveDir() would create the directory
+    const archiveDir = getArchiveDir();
+    return candidates.flatMap(({ id, project: stored, archivePath }) => {
+        const folders = archiveFolders(archiveDir, archivePath);
+        return folders && folders.at(-1) === stored && folders[0] !== stored
+            ? [{ id, stored, project: folders[0] }]
+            : [];
+    });
+}
+/**
+ * Correct the project of the rows findMisnamedSubagentRows() finds, in place.
+ *
+ * It runs on every initDatabase(), because an older plugin version may still be writing
+ * such rows. `stats` opens the file read-only, without it.
  *
  * Returns the number of rows corrected. Never throws: a database that can't be corrected
- * now (busy, full, …) must stay usable, and a later open tries again.
+ * now (busy, full, …) must stay usable, and a later open tries again. A caller that can't
+ * work with rows left under the old name has to look for them itself.
  */
 export function correctSubagentProjects(db) {
     let wrong = [];
     try {
-        const candidates = db.prepare(`SELECT id, project, archive_path AS archivePath FROM exchanges
-       WHERE project = 'subagents' OR project GLOB 'wf_*'`).all();
-        if (candidates.length === 0)
-            return 0; // getArchiveDir() would create the directory
-        const archiveDir = getArchiveDir();
-        wrong = candidates.flatMap(({ id, project: stored, archivePath }) => {
-            const folders = archiveFolders(archiveDir, archivePath);
-            return folders && folders.at(-1) === stored && folders[0] !== stored
-                ? [{ id, stored, project: folders[0] }]
-                : [];
-        });
+        wrong = findMisnamedSubagentRows(db);
         if (wrong.length === 0)
             return 0;
         const update = db.prepare('UPDATE exchanges SET project = ? WHERE id = ? AND project = ?');

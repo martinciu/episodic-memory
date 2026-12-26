@@ -10,8 +10,8 @@ import { EMBEDDING_DIM } from '../src/embedding-migration.js';
 
 /**
  * `index-cli prune --excluded` on the built CLI removes what sync skips, subagent
- * transcripts included, and `prune --project` finds the subagent rows that were stored
- * under their folder's name before they are corrected (#39).
+ * transcripts included. `prune --project` also removes the subagent rows that were stored
+ * under their folder's name, because opening the database corrects them first (#39).
  */
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -53,7 +53,10 @@ describe('index-cli prune of subagent rows', () => {
     rmSync(testDir, { recursive: true, force: true });
   });
 
-  function run(extraEnv: Record<string, string>, ...args: string[]): { status: number | null; stdout: string } {
+  function run(
+    extraEnv: Record<string, string>,
+    ...args: string[]
+  ): { status: number | null; stdout: string; stderr: string } {
     const childEnv: NodeJS.ProcessEnv = { ...process.env, ...env };
     delete childEnv.EPISODIC_MEMORY_DB_PATH;
     delete childEnv.CONVERSATION_SEARCH_EXCLUDE_PROJECTS;
@@ -62,7 +65,7 @@ describe('index-cli prune of subagent rows', () => {
       timeout: 120_000,
       encoding: 'utf-8',
     });
-    return { status: result.status, stdout: result.stdout ?? '' };
+    return { status: result.status, stdout: result.stdout ?? '', stderr: result.stderr ?? '' };
   }
 
   /**
@@ -152,5 +155,49 @@ describe('index-cli prune of subagent rows', () => {
     expect(status).toBe(0);
     expect(stdout).toMatch(/exchanges +: 3\n/);
     expect(remaining()).toEqual([{ id: 'other', project: 'other' }]);
+  });
+
+  // A row left under the old name isn't matched by project, so the prune would miss it.
+  it.each([[[]], [['--dry-run']]])('prune --project refuses when the rows could not be corrected %j', (flags) => {
+    const rows = [
+      { id: 'main', project: 'proj', file: join('proj', ...MAIN) },
+      { id: 'subagent', project: 'subagents', file: join('proj', ...SUBAGENT) },
+    ];
+    seed(...rows);
+    const db = new Database(env.TEST_DB_PATH);
+    db.exec(`
+      CREATE TRIGGER refuse_project_update BEFORE UPDATE OF project ON exchanges
+      BEGIN SELECT RAISE(ABORT, 'no'); END
+    `);
+    db.close();
+
+    const { status, stdout, stderr } = run({}, 'prune', '--project', 'proj', ...flags);
+
+    expect(status).toBe(1);
+    expect(stderr).toContain('Nothing was pruned: 1 subagent row(s)');
+    expect(stdout).not.toContain('exchanges');
+    expect(remaining()).toEqual(rows.map(({ id, project }) => ({ id, project })));
+  });
+
+  it('says that a session named after its working directory can be indexed again', () => {
+    const codex = { id: 'codex', project: 'app', file: join('2026', '09', '12', 'rollout-x.jsonl') };
+    const note = 'Sessions named after their working directory';
+
+    seed(codex);
+    expect(run({ CONVERSATION_SEARCH_EXCLUDE_PROJECTS: 'app' }, 'prune', '--excluded').stdout).toContain(note);
+    seed(codex);
+    expect(run({}, 'prune', '--project', 'app').stdout).toContain(note);
+    expect(remaining()).toEqual([]);
+  });
+
+  it('prune --excluded leaves out empty names, and says when no name is left', () => {
+    seed({ id: 'main', project: 'proj', file: join('proj', ...MAIN) });
+
+    const mixed = run({ CONVERSATION_SEARCH_EXCLUDE_PROJECTS: 'a,,b' }, 'prune', '--excluded', '--dry-run');
+    const empty = run({ CONVERSATION_SEARCH_EXCLUDE_PROJECTS: ',' }, 'prune', '--excluded');
+
+    expect(mixed.stdout).toContain('on the exclude list: a, b\n');
+    expect(empty.stdout).toContain('The exclude list is empty');
+    expect(remaining()).toHaveLength(1);
   });
 });

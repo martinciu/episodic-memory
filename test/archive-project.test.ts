@@ -11,9 +11,9 @@ describe('projectFromArchivePath', () => {
     expect(projectFromArchivePath(A, join(A, 'proj', 'sid', 'subagents', 'workflows', 'wf_1', 'agent-1.jsonl'))).toBe('proj');
   });
 
-  it('is null for a file that is in no folder of the archive', () => {
-    expect(projectFromArchivePath(A, join(A, 's.jsonl'))).toBeNull();
-    expect(projectFromArchivePath(A, join('/', 'elsewhere', 'proj', 's.jsonl'))).toBeNull();
+  it('throws for a file that is in no folder of the archive', () => {
+    expect(() => projectFromArchivePath(A, join(A, 's.jsonl'))).toThrow(/Not in a project folder/);
+    expect(() => projectFromArchivePath(A, join('/', 'elsewhere', 'proj', 's.jsonl'))).toThrow(/Not in a project folder/);
   });
 });
 

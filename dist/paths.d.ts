@@ -90,11 +90,17 @@ export declare function getArchiveDir(): string;
  */
 export declare function archiveFolders(archiveDir: string, archivePath: string): string[] | null;
 /**
- * The project of an archived transcript: the first folder under the archive. A subagent
- * transcript lies deeper, in folders that belong to its session (#39). Null when the path
- * is in no folder of the archive.
+ * The project name an archived transcript's path gives: the first folder under the archive.
+ * A subagent transcript lies deeper, in folders that belong to its session (#39).
+ *
+ * That is the project of a Claude Code transcript. Codex, Cursor, opencode and Oh My Pi
+ * sessions are named after their working directory, and the parser falls back to this name
+ * when it finds none.
+ *
+ * Throws when the path is in no folder of the archive: any other folder's name would be a
+ * wrong project, stored without a trace.
  */
-export declare function projectFromArchivePath(archiveDir: string, archivePath: string): string | null;
+export declare function projectFromArchivePath(archiveDir: string, archivePath: string): string;
 /** Whether any folder of an archived transcript's path is excluded. False outside the archive. */
 export declare function isInExcludedFolder(archiveDir: string, archivePath: string, excluded: ReadonlySet<string>): boolean;
 /**
@@ -114,7 +120,8 @@ export declare function getExcludeConfigPath(): string;
  */
 export declare function getExcludedPromptsPath(): string;
 /**
- * Get list of projects to exclude from indexing
- * Configurable via env var or config file
+ * Get the names on the exclude list, from the env var or else the config file.
+ * Indexing skips the folders with these names, at any depth; `prune --excluded` also
+ * matches them against project names.
  */
 export declare function getExcludedProjects(): string[];

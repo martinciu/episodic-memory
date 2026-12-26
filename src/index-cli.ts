@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { verifyIndex, repairIndex, countRepairable, printCorrupted } from './verify.js';
 import { indexSession, indexUnprocessed, indexConversations } from './indexer.js';
-import { initDatabase } from './db.js';
+import { findMisnamedSubagentRows, initDatabase } from './db.js';
 import { getDbPath, getArchiveDir, statIfExists, getExcludedProjects, getExcludedPromptsPath } from './paths.js';
 import { pruneExcluded, pruneMatching, pruneProjects } from './prune.js';
 import { addExcludedPrompt, loadExcludedPrompts, promptPrefixError } from './prompt-rules.js';
@@ -234,9 +234,8 @@ async function main() {
         break;
 
       case 'prune': {
-        // exclude.txt only stops *future* indexing (getExcludedProjects() in indexer.ts).
-        // Without this, removing an already-indexed project meant hand-written SQL.
-        // See upstream obra#141.
+        // The exclude list only stops new rows; this removes the ones already there
+        // (see pruneExcluded() in prune.ts, upstream obra#141).
         const dryRun = process.argv.includes('--dry-run');
         if (process.argv.includes('--match')) {
           pruneByPrompt(process.argv.slice(3));
@@ -249,7 +248,7 @@ async function main() {
         if (fromExcludeList) {
           targets = getExcludedProjects();
           if (targets.length === 0) {
-            console.log('No excluded projects configured — nothing to prune.');
+            console.log('The exclude list is empty — nothing to prune.');
             console.log('Set CONVERSATION_SEARCH_EXCLUDE_PROJECTS or add entries to exclude.txt.');
             break;
           }
@@ -260,8 +259,19 @@ async function main() {
           process.exit(1);
         }
 
-        console.log(`Pruning ${targets.length} project(s): ${targets.join(', ')}`);
+        console.log(fromExcludeList
+          ? `Pruning rows whose project or folder is on the exclude list: ${targets.join(', ')}`
+          : `Pruning project: ${targets[0]}`);
         const pdb = initDatabase();
+        // Opening the database corrects the project of old subagent rows, and goes on when it
+        // can't. A match by name would then miss them and still report success.
+        if (!fromExcludeList) {
+          const misnamed = findMisnamedSubagentRows(pdb).length;
+          if (misnamed > 0) {
+            fail(`Nothing was pruned: ${misnamed} subagent row(s) still have the wrong project name, ` +
+              'and this prune could miss them. Run the same command again.');
+          }
+        }
         // The exclude list names folders too, as it does for sync; --project names a project.
         const prune = fromExcludeList ? pruneExcluded : pruneProjects;
         const res = prune(pdb, targets, { dryRun });
@@ -288,6 +298,10 @@ async function main() {
                 '`index --repair` run will re-index it from the archives.'
             );
           }
+          console.log(
+            'The exclude list works by folder name. Sessions named after their working directory ' +
+              '(Codex, Cursor, opencode, Oh My Pi) can be indexed again even when that name is on it.'
+          );
         }
         break;
       }

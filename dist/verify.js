@@ -196,8 +196,7 @@ export async function repairIndex(issues, options = {}) {
         console.log(`Re-indexing: ${conversationPath}`);
         try {
             // The same project value as sync stores.
-            const project = projectFromArchivePath(archiveDir, conversationPath)
-                ?? path.basename(path.dirname(conversationPath));
+            const project = projectFromArchivePath(archiveDir, conversationPath);
             const exchanges = await parseConversation(conversationPath, project, conversationPath);
             if (exchanges.length === 0) {
                 console.log(`  Skipped (no exchanges)`);

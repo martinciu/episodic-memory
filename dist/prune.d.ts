@@ -8,6 +8,7 @@ interface PruneCounts {
     dryRun: boolean;
 }
 export interface PruneResult extends PruneCounts {
+    /** The names that were matched. From pruneExcluded() some may be folders, not projects. */
     projects: string[];
 }
 export interface PruneMatchResult extends PruneCounts {

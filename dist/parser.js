@@ -63,6 +63,11 @@ async function detectConversationHarness(filePath) {
  * through here, so none of them can bring an excluded prompt back. When every exchange
  * is left out, the empty result makes reconcile and verify leave existing rows alone:
  * a rule keeps prompts out, but only `index prune --match` reliably removes them.
+ *
+ * Pass the first folder under the archive (projectFromArchivePath()) as `projectName`, not the
+ * transcript's own folder: that is `subagents` or `wf_…` for a subagent (#39). Claude Code
+ * exchanges get it as their project. For Codex, Cursor, opencode and Oh My Pi it is only
+ * the fallback for a session whose working directory isn't known.
  */
 export async function parseConversation(filePath, projectName, archivePath) {
     const excluded = loadExcludedPrompts();

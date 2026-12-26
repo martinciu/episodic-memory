@@ -57,8 +57,9 @@ COMMANDS:
   --repair       Fix detected issues. Replaces only the changed rows; safe to
                  interrupt and run again
   --rebuild      Delete DB and re-index everything (requires confirmation)
-  --prune        Remove already-indexed projects (--excluded | --project <name>), or
-                 prompts that start with a text (--match "<text>") [--dry-run].
+  --prune        Remove what is already indexed: by the exclude list (--excluded), one
+                 project (--project <name>), or prompts that start with a text
+                 (--match "<text>") [--dry-run].
                  --excluded removes what is indexed for the names on the exclude
                  list, matched by project or folder name (subagents covers workflow
                  runs too). --project <name> removes one project with its subagent

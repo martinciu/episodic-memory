@@ -24935,19 +24935,22 @@ function migrateVecDimension(db) {
   console.log(`Migrating vec_exchanges to ${EMBEDDING_DIM}-dim embeddings (stale vectors will be re-embedded in the background)...`);
   db.exec("DROP TABLE vec_exchanges");
 }
+function findMisnamedSubagentRows(db) {
+  const candidates = db.prepare(
+    `SELECT id, project, archive_path AS archivePath FROM exchanges
+     WHERE project = 'subagents' OR project GLOB 'wf_*'`
+  ).all();
+  if (candidates.length === 0) return [];
+  const archiveDir = getArchiveDir();
+  return candidates.flatMap(({ id, project: stored, archivePath }) => {
+    const folders = archiveFolders(archiveDir, archivePath);
+    return folders && folders.at(-1) === stored && folders[0] !== stored ? [{ id, stored, project: folders[0] }] : [];
+  });
+}
 function correctSubagentProjects(db) {
   let wrong = [];
   try {
-    const candidates = db.prepare(
-      `SELECT id, project, archive_path AS archivePath FROM exchanges
-       WHERE project = 'subagents' OR project GLOB 'wf_*'`
-    ).all();
-    if (candidates.length === 0) return 0;
-    const archiveDir = getArchiveDir();
-    wrong = candidates.flatMap(({ id, project: stored, archivePath }) => {
-      const folders = archiveFolders(archiveDir, archivePath);
-      return folders && folders.at(-1) === stored && folders[0] !== stored ? [{ id, stored, project: folders[0] }] : [];
-    });
+    wrong = findMisnamedSubagentRows(db);
     if (wrong.length === 0) return 0;
     const update = db.prepare("UPDATE exchanges SET project = ? WHERE id = ? AND project = ?");
     const corrected = db.transaction(() => wrong.reduce(

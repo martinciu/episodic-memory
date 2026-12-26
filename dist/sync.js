@@ -298,7 +298,7 @@ export async function syncConversations(sourceDir, destDir, options = {}) {
                     // The whole file is compared with its rows: an exchange still running at the
                     // previous sync has grown since, so its row holds cut-off text and has to be
                     // replaced. Unchanged rows aren't re-embedded (#152).
-                    const project = projectFromArchivePath(destDir, file) ?? path.basename(path.dirname(file));
+                    const project = projectFromArchivePath(destDir, file);
                     const exchanges = await parseConversation(file, project, file);
                     const { inserted, removed, truncated } = await reconcileConversation(db, file, exchanges, generateExchangeEmbedding);
                     oversizeTruncated += truncated;
@@ -355,7 +355,7 @@ export async function syncConversations(sourceDir, destDir, options = {}) {
                 continue;
             }
             try {
-                const project = projectFromArchivePath(destDir, filePath) ?? path.basename(path.dirname(filePath));
+                const project = projectFromArchivePath(destDir, filePath);
                 const exchanges = await parseConversation(filePath, project, filePath);
                 if (exchanges.length === 0) {
                     // Skip empty conversations — write an empty -summary.txt sentinel so they aren't re-queued forever

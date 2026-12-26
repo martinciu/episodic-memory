@@ -291,6 +291,18 @@ describe('pruneExcluded', () => {
     expect(pruneExcluded(db, ['subagents'])).toEqual({ ...dry, dryRun: false });
     expect(dry).toMatchObject({ exchangesDeleted: 2, toolCallsDeleted: 3, vectorsDeleted: 2 });
   });
+
+  // Rows have no vector while the vector table is being rebuilt for a new dimension.
+  it('dry run counts only the vectors that exist', () => {
+    seed('subagent', 'proj', SUBAGENT);
+    seed('workflow', 'proj', WORKFLOW);
+    db.prepare('DELETE FROM vec_exchanges WHERE id = ?').run('workflow');
+
+    const dry = pruneExcluded(db, ['subagents'], { dryRun: true });
+
+    expect(dry).toMatchObject({ exchangesDeleted: 2, vectorsDeleted: 1 });
+    expect(pruneExcluded(db, ['subagents'])).toEqual({ ...dry, dryRun: false });
+  });
 });
 
 describe('pruneMatching', () => {

@@ -12,6 +12,7 @@ interface PruneCounts {
 }
 
 export interface PruneResult extends PruneCounts {
+  /** The names that were matched. From pruneExcluded() some may be folders, not projects. */
   projects: string[];
 }
 
@@ -51,10 +52,15 @@ function pruneWhere(
     )
     .get(...params) as { n: number };
 
+  // Not every row has a vector: some wait for one after the vector table was rebuilt.
+  const vectorRow = db
+    .prepare(`SELECT COUNT(*) AS n FROM exchanges WHERE id IN (SELECT id FROM vec_exchanges) AND (${where})`)
+    .get(...params) as { n: number };
+
   const result: PruneCounts = {
     exchangesDeleted: ids.length,
     toolCallsDeleted: toolRow.n,
-    vectorsDeleted: ids.length,
+    vectorsDeleted: vectorRow.n,
     bytesFreed: sizeRow.bytes,
     dryRun,
   };
@@ -141,7 +147,7 @@ export function pruneExcluded(
   excluded: string[],
   options: PruneOptions = {}
 ): PruneResult {
-  // `a,,b` in the environment variable yields an empty name. It must not select anything.
+  // An empty name must not select anything.
   const names = excluded.filter(name => name !== '');
   if (names.length === 0) return pruneProjects(db, names, options);
 
@@ -152,7 +158,7 @@ export function pruneExcluded(
   );
 
   const placeholders = names.map(() => '?').join(',');
-  const where = `project IN (${placeholders}) OR in_excluded_folder(archive_path)`;
+  const where = `(project IN (${placeholders}) OR in_excluded_folder(archive_path))`;
   return { projects: names, ...pruneWhere(db, where, names, options) };
 }
 
