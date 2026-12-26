@@ -237,6 +237,13 @@ export function getExcludeConfigPath(): string {
 }
 
 /**
+ * Get the path of the file with excluded prompt beginnings (see prompt-rules.ts)
+ */
+export function getExcludedPromptsPath(): string {
+  return path.join(getIndexDir(), 'exclude-prompts.txt');
+}
+
+/**
  * Get list of projects to exclude from indexing
  * Configurable via env var or config file
  */
