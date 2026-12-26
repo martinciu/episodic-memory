@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
 import { initDatabase, insertExchange } from '../src/db.js';
-import { pruneProjects } from '../src/prune.js';
+import { pruneMatching, pruneProjects } from '../src/prune.js';
 import type { ConversationExchange } from '../src/types.js';
 import { EMBEDDING_DIM } from '../src/embedding-migration.js';
 
@@ -162,5 +162,101 @@ describe('pruneProjects', () => {
 
     expect(result.exchangesDeleted).toBe(0);
     expect(counts()).toEqual(before);
+  });
+});
+
+describe('pruneMatching', () => {
+  const PROMPT = 'Review this change for security vulnerabilities.';
+  let testDir: string;
+  let db: Database.Database;
+
+  beforeEach(() => {
+    testDir = mkdtempSync(join(tmpdir(), 'em-prune-match-'));
+    process.env.TEST_DB_PATH = join(testDir, 'test.db');
+    db = initDatabase();
+  });
+
+  afterEach(() => {
+    delete process.env.TEST_DB_PATH;
+    db.close();
+    rmSync(testDir, { recursive: true, force: true });
+  });
+
+  function seed(id: string, userMessage: string, { project = 'app', file = id, tools = 0 } = {}): void {
+    insertExchange(db, {
+      id,
+      project,
+      timestamp: '2026-07-29T00:00:00.000Z',
+      userMessage,
+      assistantMessage: 'reply',
+      archivePath: `/archive/${file}.jsonl`,
+      lineStart: 1,
+      lineEnd: 2,
+      toolCalls: Array.from({ length: tools }, (_, i) => ({
+        id: `${id}-tc${i}`,
+        exchangeId: id,
+        toolName: 'Read',
+        isError: false,
+        timestamp: '2026-07-29T00:00:00.000Z',
+      })),
+    } as ConversationExchange, EMBEDDING);
+  }
+
+  const ids = (table: string, column = 'id') =>
+    (db.prepare(`SELECT ${column} AS id FROM ${table} ORDER BY 1`).all() as { id: string }[]).map(r => r.id);
+
+  it('deletes only the exchanges that start with the prefix, with their tool calls and vectors', () => {
+    seed('a', `${PROMPT}\n\nChanged files: a.ts`, { tools: 2 });
+    seed('b', `What does "${PROMPT}" do?`, { tools: 1 });
+
+    const result = pruneMatching(db, PROMPT);
+
+    expect(result).toMatchObject({ exchangesDeleted: 1, toolCallsDeleted: 2, vectorsDeleted: 1, dryRun: false });
+    expect(ids('exchanges')).toEqual(['b']);
+    expect(ids('tool_calls', 'exchange_id')).toEqual(['b']);
+    expect(ids('vec_exchanges')).toEqual(['b']);
+  });
+
+  it('dry run deletes nothing and reports conversations and projects, largest first', () => {
+    seed('a', PROMPT, { project: 'small' });
+    seed('b', PROMPT, { project: 'large', file: 'shared', tools: 1 });
+    seed('c', PROMPT, { project: 'large', file: 'shared' });
+
+    const result = pruneMatching(db, PROMPT, { dryRun: true });
+
+    expect(result).toMatchObject({
+      prefix: PROMPT,
+      dryRun: true,
+      exchangesDeleted: 3,
+      toolCallsDeleted: 1,
+      conversations: 2,
+      projects: [{ project: 'large', exchanges: 2 }, { project: 'small', exchanges: 1 }],
+    });
+    expect(result.bytesFreed).toBe(3 * (PROMPT.length + 'reply'.length));
+    expect(ids('exchanges')).toEqual(['a', 'b', 'c']);
+  });
+
+  it('takes % and _ literally', () => {
+    seed('a', '100%_done now');
+    seed('b', '100 percent done now');
+    pruneMatching(db, '100%_done now');
+    expect(ids('exchanges')).toEqual(['b']);
+  });
+
+  it('is case-sensitive', () => {
+    seed('a', PROMPT);
+    expect(pruneMatching(db, PROMPT.toLowerCase()).exchangesDeleted).toBe(0);
+    expect(ids('exchanges')).toEqual(['a']);
+  });
+
+  it('matches text outside ASCII', () => {
+    seed('a', 'Jesteś ekstraktorem 🧲 faktów. Poniżej fragmenty');
+    expect(pruneMatching(db, 'Jesteś ekstraktorem 🧲 faktów').exchangesDeleted).toBe(1);
+  });
+
+  it('refuses a prefix that is too short to be safe', () => {
+    seed('a', PROMPT);
+    expect(() => pruneMatching(db, 'Review')).toThrow(/at least 10 characters/);
+    expect(ids('exchanges')).toEqual(['a']);
   });
 });

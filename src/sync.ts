@@ -3,6 +3,7 @@ import path from 'path';
 import { StringDecoder } from 'string_decoder';
 import { SUMMARIZER_CONTEXT_MARKER } from './constants.js';
 import { getExcludedProjects, findJsonlFiles, statIfExists } from './paths.js';
+import { loadExcludedPrompts } from './prompt-rules.js';
 import { formatErrorSentinel, isSubagentTranscript, shouldQueueForSummary } from './summary-sentinel.js';
 import { getMaxMessageBytes } from './message-size.js';
 
@@ -210,6 +211,10 @@ export async function syncConversations(
   if (!fs.existsSync(sourceDir)) {
     return result;
   }
+
+  // Fail before copying: a file that was copied but not indexed is skipped as
+  // up to date by the next sync.
+  loadExcludedPrompts();
 
   // Collect files to index and summarize
   const filesToIndex: string[] = [];

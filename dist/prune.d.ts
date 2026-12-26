@@ -1,17 +1,5 @@
 import Database from 'better-sqlite3';
-/**
- * Remove every indexed row belonging to a set of projects.
- *
- * `exclude.txt` / CONVERSATION_SEARCH_EXCLUDE_PROJECTS are consulted only while
- * walking source directories at index time (getExcludedProjects() in indexer.ts / sync.ts).
- * Adding a project to the exclude list therefore stops new rows appearing but leaves
- * everything already indexed in place and searchable. In practice users only reach for
- * the exclude list *after* something has flooded the index, which is exactly the point
- * at which it can no longer help — so there needs to be a way to remove what is already
- * there.
- */
-export interface PruneResult {
-    projects: string[];
+interface PruneCounts {
     exchangesDeleted: number;
     toolCallsDeleted: number;
     vectorsDeleted: number;
@@ -19,8 +7,42 @@ export interface PruneResult {
     bytesFreed: number;
     dryRun: boolean;
 }
+export interface PruneResult extends PruneCounts {
+    projects: string[];
+}
+export interface PruneMatchResult extends PruneCounts {
+    prefix: string;
+    /** Transcripts with at least one matching exchange. */
+    conversations: number;
+    /** Matching exchanges per project, largest first. */
+    projects: Array<{
+        project: string;
+        exchanges: number;
+    }>;
+}
 export interface PruneOptions {
     /** Count what would be removed without touching the database. */
     dryRun?: boolean;
 }
+/**
+ * Remove every indexed row belonging to a set of projects.
+ *
+ * Sync and the indexing commands only skip the projects in `exclude.txt` /
+ * CONVERSATION_SEARCH_EXCLUDE_PROJECTS (getExcludedProjects() in indexer.ts / sync.ts).
+ * Adding a project to the exclude list therefore stops new rows appearing but leaves
+ * everything already indexed in place and searchable, until `index --repair` removes it
+ * as orphaned. In practice users only reach for the exclude list *after* something has
+ * flooded the index, which is exactly the point at which it can no longer help — so
+ * there needs to be a way to remove what is already there.
+ */
 export declare function pruneProjects(db: Database.Database, projects: string[], options?: PruneOptions): PruneResult;
+/**
+ * Remove every indexed exchange whose user message starts with `prefix`.
+ *
+ * For automated prompts that share a project with real conversations, which the
+ * project list can't tell apart. This only deletes rows: save the prefix with
+ * addExcludedPrompt() first, or a later `index`, `index --repair` or sync indexes the
+ * prompts again.
+ */
+export declare function pruneMatching(db: Database.Database, prefix: string, options?: PruneOptions): PruneMatchResult;
+export {};

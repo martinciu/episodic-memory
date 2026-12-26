@@ -450,6 +450,27 @@ Conversations containing this marker anywhere in their content will be archived 
 
 The marker can appear in any message (user or assistant) and excludes the entire conversation from the search index.
 
+### Removing automated prompts
+
+Scripts that call Claude, such as automated reviews, can fill the index with near-identical prompts that crowd real conversations out of search results. Remove them by how they begin:
+
+```bash
+# See what would go: number of prompts, conversations and projects (no writes)
+episodic-memory index prune --match "Review this change for security" --dry-run
+
+# Remove them, and keep prompts that start this way out from now on
+episodic-memory index prune --match "Review this change for security"
+
+# Return the freed space to disk
+episodic-memory index vacuum
+```
+
+- **What matches:** prompts that start with exactly this text, upper and lower case included. A prompt that only quotes it further on stays. Put the text in quotes, on one line, with at least 10 characters; for a longer prompt, use its first line.
+- **What goes:** each matching prompt together with Claude's reply to it. Other exchanges in the same conversation stay. The transcript files stay too, so `episodic-memory show` can still open these conversations.
+- **What keeps them out:** the text is saved on its own line in `exclude-prompts.txt`, in the `conversation-index` folder (the command prints the full path). Sync and every command that indexes, `--rebuild` and `--repair` included, leave such prompts out. If nothing matches, nothing is saved.
+- **To bring them back,** delete the line and run `episodic-memory index --repair`, with `--no-summaries` to avoid Claude calls. A conversation that was synced while its prompts were excluded can stay without a summary.
+- **To block a prompt that isn't indexed yet,** add a line to the file yourself. Lines under 10 characters are ignored, and `#` doesn't start a comment. Don't use this to remove prompts that are already indexed: `--repair` and sync then drop them only from conversations that also have other prompts.
+
 ## MCP Server
 
 When installed as a Claude Code, Codex, or opencode plugin, episodic-memory provides an MCP (Model Context Protocol) server that exposes tools for searching and viewing conversations.

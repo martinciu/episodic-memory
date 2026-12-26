@@ -97,6 +97,10 @@ export declare function getDbPath(): string;
  */
 export declare function getExcludeConfigPath(): string;
 /**
+ * Get the path of the file with excluded prompt beginnings (see prompt-rules.ts)
+ */
+export declare function getExcludedPromptsPath(): string;
+/**
  * Get list of projects to exclude from indexing
  * Configurable via env var or config file
  */

@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.6.0-martinciu.5] - 2026-12-26 (fork: martinciu/episodic-memory)
+
+You can now clear automated prompts out of your search results and keep them out. Your index needs no repair or re-embedding after the upgrade.
+
+### Added
+- **`index prune --match "<text>"` removes prompts, and Claude's replies to them, by how the prompt begins.** Scripts that call Claude can fill the index with near-identical prompts that crowd out real conversations: on one machine 2,769 of 37,845 exchanges were automated security reviews and fact-extraction prompts. Until now `prune` could only remove whole projects, which doesn't help when such prompts share a project with real work. Run it with `--dry-run` first to see how many prompts, conversations and projects it would touch. The transcript files stay. The text is saved in `exclude-prompts.txt`, so sync, `--cleanup`, `--repair` and `--rebuild` don't bring the prompts back (#2).
+
+### Fixed
+- **`index`, `--rebuild`, `--session` and `--cleanup` now leave `DO NOT INDEX` conversations out.** Only sync, `--verify` and `--repair` respected the marker, so running one of these commands could make a conversation you had excluded searchable. Conversations they had already indexed stay searchable: upgrading doesn't remove those rows, and neither does `--repair` (#38).
+- **`index --session` indexes the session you name.** If the session had used subagents, it could index one of their transcripts instead (#38).
+
 ## [1.6.0-martinciu.4] - 2026-12-25 (fork: martinciu/episodic-memory)
 
 Search results pair your question with the work that answered it. This release also brings in 11 upstream commits that upstream hasn't released yet. The embedding model is unchanged, but rows already in your index need a one-off repair, described below.

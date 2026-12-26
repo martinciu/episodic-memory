@@ -57,7 +57,9 @@ COMMANDS:
   --repair       Fix detected issues. Replaces only the changed rows; safe to
                  interrupt and run again
   --rebuild      Delete DB and re-index everything (requires confirmation)
-  --prune        Remove already-indexed projects (--excluded | --project <name>) [--dry-run]
+  --prune        Remove already-indexed projects (--excluded | --project <name>), or
+                 prompts that start with a text (--match "<text>") [--dry-run].
+                 If any match, --match also keeps such prompts out from now on
   --vacuum       Shrink the database file (reclaim freed pages)
 
 OPTIONS (put them after the command):
@@ -93,6 +95,9 @@ EXAMPLES:
 
   # See what pruning excluded projects would remove (no writes)
   index-conversations --prune --excluded --dry-run
+
+  # See what pruning an automated prompt would remove (no writes)
+  index-conversations --prune --match "Review this change for security" --dry-run
 
   # Reclaim disk space after pruning
   index-conversations --vacuum

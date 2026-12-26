@@ -2,6 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import { ConversationExchange, ConversationHarness, ToolCall } from './types.js';
 import { readLines } from './lines.js';
+import { loadExcludedPrompts } from './prompt-rules.js';
 import crypto from 'crypto';
 
 interface JSONLMessage {
@@ -151,7 +152,25 @@ async function detectConversationHarness(filePath: string): Promise<Conversation
   return 'claude';
 }
 
+/**
+ * Every exchange of a transcript, except those whose user message starts with a
+ * prompt saved in exclude-prompts.txt. Indexing, sync, verify and repair all parse
+ * through here, so none of them can bring an excluded prompt back. When every exchange
+ * is left out, the empty result makes reconcile and verify leave existing rows alone:
+ * a rule keeps prompts out, but only `index prune --match` reliably removes them.
+ */
 export async function parseConversation(
+  filePath: string,
+  projectName: string,
+  archivePath: string
+): Promise<ConversationExchange[]> {
+  const excluded = loadExcludedPrompts();
+  const exchanges = await parseByHarness(filePath, projectName, archivePath);
+  if (excluded.length === 0) return exchanges;
+  return exchanges.filter(e => !excluded.some(prefix => e.userMessage.startsWith(prefix)));
+}
+
+async function parseByHarness(
   filePath: string,
   projectName: string,
   archivePath: string
