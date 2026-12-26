@@ -54,18 +54,28 @@ const noSummaries = getNoSummaries();
 const PRUNE_USAGE =
   'Usage: index-cli prune (--excluded | --project <name> | --match <prompt beginning>) [--dry-run]';
 
+/** How many projects `prune --match` lists; worktrees each count as one. */
+const MAX_LISTED_PROJECTS = 10;
+
+const errorMessage = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
+function fail(message: string): never {
+  console.error(message);
+  process.exit(1);
+}
+
 /** `prune --match`: delete the prompts that begin with a text, and keep them out from now on. */
-function pruneByPrompt(prefix: string | undefined, dryRun: boolean): void {
-  const conflicting = process.argv.includes('--project') || process.argv.includes('--excluded');
-  if (prefix === undefined || prefix.startsWith('--') || conflicting) {
-    console.error(PRUNE_USAGE);
-    process.exit(1);
+function pruneByPrompt(args: string[]): void {
+  const dryRun = args.includes('--dry-run');
+  const rest = args.filter(arg => arg !== '--dry-run');
+  // Only this exact shape: with the quotes forgotten, the first word alone would become
+  // the prefix, and a mistyped --dry-run would delete.
+  if (rest.length !== 2 || rest[0] !== '--match' || rest[1].startsWith('--')) {
+    fail(`${PRUNE_USAGE}\nPut the prompt beginning in quotes, and don't combine --match with --project or --excluded.`);
   }
+  const prefix = rest[1];
   const problem = promptPrefixError(prefix);
-  if (problem) {
-    console.error(`Nothing pruned: ${problem}.`);
-    process.exit(1);
-  }
+  if (problem) fail(`Nothing pruned: ${problem}.`);
 
   console.log(`Pruning prompts that start with: ${prefix}`);
   const db = initDatabase();
@@ -76,9 +86,23 @@ function pruneByPrompt(prefix: string | undefined, dryRun: boolean): void {
       return;
     }
 
-    // Save the rule first: if the delete is interrupted, running the command again finishes it.
-    if (!dryRun) addExcludedPrompt(prefix);
-    const res = dryRun ? preview : pruneMatching(db, prefix);
+    let res = preview;
+    if (!dryRun) {
+      // Save the rule first: rows deleted without it would come back with the next repair.
+      try {
+        addExcludedPrompt(prefix);
+      } catch (error) {
+        fail(`Nothing was deleted: can't save the text to ${getExcludedPromptsPath()}: ${errorMessage(error)}`);
+      }
+      try {
+        res = pruneMatching(db, prefix);
+      } catch (error) {
+        fail(
+          `The text was saved to ${getExcludedPromptsPath()}, but nothing was deleted: ${errorMessage(error)}\n` +
+            'Run the same command again to finish.'
+        );
+      }
+    }
 
     console.log(`  exchanges     : ${res.exchangesDeleted}`);
     console.log(`  conversations : ${res.conversations}`);
@@ -86,14 +110,21 @@ function pruneByPrompt(prefix: string | undefined, dryRun: boolean): void {
     console.log(`  vectors       : ${res.vectorsDeleted}`);
     console.log(`  text freed    : ${(res.bytesFreed / 1024 ** 2).toFixed(1)} MB`);
     console.log('  by project    :');
-    for (const { project, exchanges } of res.projects) console.log(`    ${exchanges}  ${project}`);
+    for (const { project, exchanges } of res.projects.slice(0, MAX_LISTED_PROJECTS)) {
+      console.log(`    ${exchanges}  ${project}`);
+    }
+    const others = res.projects.slice(MAX_LISTED_PROJECTS);
+    if (others.length > 0) {
+      const exchanges = others.reduce((sum, p) => sum + p.exchanges, 0);
+      console.log(`    ${exchanges}  in ${others.length} more project(s)`);
+    }
 
     if (dryRun) {
       console.log('\nDry run — nothing was deleted. Re-run without --dry-run to apply.');
     } else {
       console.log('\nRows removed. Run `index vacuum` to return the freed pages to disk.');
       console.log(
-        `Prompts that start this way stay out of the index from now on. To bring them back, ` +
+        'Prompts that start this way stay out of the index from now on. To bring them back, ' +
           `remove the line from ${getExcludedPromptsPath()} and run \`index --repair\`.`
       );
     }
@@ -104,9 +135,13 @@ function pruneByPrompt(prefix: string | undefined, dryRun: boolean): void {
 
 async function main() {
   try {
-    // Fail once and up front: every command below would otherwise report the
-    // same unreadable rule file for each conversation it parses.
-    loadExcludedPrompts();
+    // Fail once and up front: the commands that parse would otherwise report the same
+    // unreadable file for each conversation. It stops the other commands too.
+    try {
+      loadExcludedPrompts();
+    } catch (error) {
+      fail(errorMessage(error));
+    }
 
     switch (command) {
       case 'index-session':
@@ -203,9 +238,8 @@ async function main() {
         // Without this, removing an already-indexed project meant hand-written SQL.
         // See upstream obra#141.
         const dryRun = process.argv.includes('--dry-run');
-        const matchIdx = process.argv.indexOf('--match');
-        if (matchIdx !== -1) {
-          pruneByPrompt(process.argv[matchIdx + 1], dryRun);
+        if (process.argv.includes('--match')) {
+          pruneByPrompt(process.argv.slice(3));
           break;
         }
         const projectIdx = process.argv.findIndex(a => a === '--project');

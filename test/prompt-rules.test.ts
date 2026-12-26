@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'fs';
 import { dirname, join } from 'path';
 import { tmpdir } from 'os';
 import { parseConversation } from '../src/parser.js';
@@ -65,6 +65,25 @@ describe('excluded prompts', () => {
     it('ignores blank lines and lines too short to be a safe rule', () => {
       writeRules('\n   \nHi\nFirst prompt prefix\n');
       expect(loadExcludedPrompts()).toEqual(['First prompt prefix']);
+    });
+
+    it('leaves no temp file behind', () => {
+      addExcludedPrompt('Review this change');
+      expect(readdirSync(dirname(getExcludedPromptsPath()))).toEqual(['exclude-prompts.txt']);
+    });
+
+    it.skipIf(process.platform === 'win32')('writes through a symlink, and throws once its target is gone', () => {
+      const target = join(testDir, 'synced-rules.txt');
+      writeFileSync(target, 'First prompt prefix\n');
+      mkdirSync(dirname(getExcludedPromptsPath()), { recursive: true });
+      symlinkSync(target, getExcludedPromptsPath());
+
+      addExcludedPrompt('Second prompt prefix');
+      expect(lstatSync(getExcludedPromptsPath()).isSymbolicLink()).toBe(true);
+      expect(readFileSync(target, 'utf-8')).toBe('First prompt prefix\nSecond prompt prefix\n');
+
+      rmSync(target);
+      expect(() => loadExcludedPrompts()).toThrow(/exclude-prompts\.txt/);
     });
 
     it('throws an error that names the file when it cannot be read', () => {

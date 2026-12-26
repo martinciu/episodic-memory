@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { spawnSync } from 'child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'fs';
 import { fileURLToPath } from 'url';
 import { dirname, join } from 'path';
 import { tmpdir } from 'os';
@@ -16,6 +16,8 @@ import { parseConversation } from '../src/parser.js';
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const INDEX_CLI = join(REPO_ROOT, 'dist', 'index-cli.js');
 const PROMPT = 'Review this change for security vulnerabilities.';
+// chmod doesn't block writes on Windows or when running as root.
+const chmodWorks = process.platform !== 'win32' && process.getuid?.() !== 0;
 
 describe('index-cli prune --match', () => {
   let testDir: string;
@@ -145,17 +147,72 @@ describe('index-cli prune --match', () => {
   });
 
   it.each([
-    ['a prefix that is too short', ['--match', 'Review']],
-    ['a missing value', ['--match']],
-    ['another option as the value', ['--match', '--dry-run']],
-    ['--match together with --project', ['--match', PROMPT, '--project', 'project']],
-    ['--match together with --excluded', ['--match', PROMPT, '--excluded']],
-  ])('refuses %s and deletes nothing', (_name, args) => {
+    ['a prefix that is too short', ['--match', 'Review'], 'at least 10 characters'],
+    ['a missing value', ['--match'], 'Usage:'],
+    ['another option as the value', ['--match', '--no-summaries'], 'Usage:'],
+    ['a prefix without quotes', ['--match', ...PROMPT.split(' ')], 'Usage:'],
+    ['a second --match', ['--match', PROMPT, '--match', 'What does "Review'], 'Usage:'],
+    ['a mistyped --dry-run', ['--match', PROMPT, '--dryrun'], 'Usage:'],
+    ['--match together with --project', ['--match', PROMPT, '--project', 'project'], 'Usage:'],
+    ['--match together with --excluded', ['--match', PROMPT, '--excluded'], 'Usage:'],
+  ])('refuses %s and deletes nothing', (_name, args, message) => {
     const { status, stderr } = run('prune', ...args);
 
     expect(status).toBe(1);
-    expect(stderr).not.toBe('');
+    expect(stderr).toContain(message);
     expect(existsSync(rulesFile)).toBe(false);
+    expect(indexedPrompts()).toEqual(ALL_PROMPTS);
+  });
+
+  it('lists the largest projects and sums up the rest', () => {
+    const db = initDatabase();
+    for (let i = 0; i < 12; i++) {
+      insertExchange(db, {
+        id: `extra-${i}`,
+        project: `project-${String(i).padStart(2, '0')}`,
+        timestamp: '2024-01-01T00:00:00Z',
+        userMessage: PROMPT,
+        assistantMessage: 'Reply',
+        archivePath: `/archive/extra-${i}.jsonl`,
+        lineStart: 1,
+        lineEnd: 2,
+      }, new Array(1024).fill(0));
+    }
+    db.close();
+
+    const { stdout } = run('prune', '--match', PROMPT, '--dry-run');
+
+    expect(stdout).toContain('    2  project\n');
+    expect(stdout).toContain('    1  project-08\n    3  in 3 more project(s)\n');
+  });
+
+  // Rows deleted without a saved rule would come back with the next repair.
+  it.skipIf(!chmodWorks)('deletes nothing when the rule cannot be saved', () => {
+    const indexDir = dirname(rulesFile);
+    mkdirSync(indexDir, { recursive: true });
+    chmodSync(indexDir, 0o555);
+    try {
+      const { status, stderr } = run('prune', '--match', PROMPT);
+      expect(status).toBe(1);
+      expect(stderr).toContain('Nothing was deleted');
+      expect(stderr).toContain('exclude-prompts.txt');
+    } finally {
+      chmodSync(indexDir, 0o755);
+    }
+    expect(indexedPrompts()).toEqual(ALL_PROMPTS);
+  });
+
+  it('says how to finish when the delete fails after the rule was saved', () => {
+    const db = initDatabase();
+    db.exec("CREATE TRIGGER block_delete BEFORE DELETE ON exchanges BEGIN SELECT RAISE(ABORT, 'no space'); END");
+    db.close();
+
+    const { status, stderr } = run('prune', '--match', PROMPT);
+
+    expect(status).toBe(1);
+    expect(stderr).toContain('nothing was deleted: no space');
+    expect(stderr).toContain('Run the same command again to finish.');
+    expect(readFileSync(rulesFile, 'utf-8')).toBe(`${PROMPT}\n`);
     expect(indexedPrompts()).toEqual(ALL_PROMPTS);
   });
 

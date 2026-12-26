@@ -53,13 +53,13 @@ function pruneWhere(db, where, params, { dryRun = false }) {
 /**
  * Remove every indexed row belonging to a set of projects.
  *
- * `exclude.txt` / CONVERSATION_SEARCH_EXCLUDE_PROJECTS are consulted only while
- * walking source directories at index time (getExcludedProjects() in indexer.ts / sync.ts).
+ * Sync and the indexing commands only skip the projects in `exclude.txt` /
+ * CONVERSATION_SEARCH_EXCLUDE_PROJECTS (getExcludedProjects() in indexer.ts / sync.ts).
  * Adding a project to the exclude list therefore stops new rows appearing but leaves
- * everything already indexed in place and searchable. In practice users only reach for
- * the exclude list *after* something has flooded the index, which is exactly the point
- * at which it can no longer help — so there needs to be a way to remove what is already
- * there.
+ * everything already indexed in place and searchable, until `index --repair` removes it
+ * as orphaned. In practice users only reach for the exclude list *after* something has
+ * flooded the index, which is exactly the point at which it can no longer help — so
+ * there needs to be a way to remove what is already there.
  */
 export function pruneProjects(db, projects, options = {}) {
     // An empty list must be a no-op. Building an `IN ()` clause from it would either be a
@@ -83,8 +83,8 @@ export function pruneProjects(db, projects, options = {}) {
  *
  * For automated prompts that share a project with real conversations, which the
  * project list can't tell apart. This only deletes rows: save the prefix with
- * addExcludedPrompt() first, or the next `index` or `index --repair` run indexes the
- * archived transcripts again.
+ * addExcludedPrompt() first, or a later `index`, `index --repair` or sync indexes the
+ * prompts again.
  */
 export function pruneMatching(db, prefix, options = {}) {
     const problem = promptPrefixError(prefix);

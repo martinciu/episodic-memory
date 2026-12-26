@@ -59,8 +59,10 @@ async function detectConversationHarness(filePath) {
 }
 /**
  * Every exchange of a transcript, except those whose user message starts with a
- * prompt excluded by `index prune --match`. Indexing, sync, verify and repair all
- * parse through here, so none of them can bring an excluded prompt back.
+ * prompt saved in exclude-prompts.txt. Indexing, sync, verify and repair all parse
+ * through here, so none of them can bring an excluded prompt back. When every exchange
+ * is left out, the empty result makes reconcile and verify leave existing rows alone:
+ * a rule keeps prompts out, but only `index prune --match` reliably removes them.
  */
 export async function parseConversation(filePath, projectName, archivePath) {
     const excluded = loadExcludedPrompts();

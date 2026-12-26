@@ -465,11 +465,11 @@ episodic-memory index prune --match "Review this change for security"
 episodic-memory index vacuum
 ```
 
-- The text has to match from the first character of the prompt, upper and lower case included, and be at least 10 characters long. A prompt that only quotes it further on stays.
-- In a conversation with other exchanges, only the matching ones go.
-- The archived files stay, so `episodic-memory show` can still open these conversations.
-- Each text is saved on its own line in `exclude-prompts.txt`, next to the database. Every command that indexes, `--rebuild` and `--repair` included, leaves these prompts out. To bring them back, delete the line and run `episodic-memory index --repair`.
-- Adding a line to that file by hand only affects later indexing. To remove what is already indexed, run `prune --match`.
+- **What matches:** prompts that start with exactly this text, upper and lower case included. A prompt that only quotes it further on stays. Put the text in quotes, on one line, with at least 10 characters; for a longer prompt, use its first line.
+- **What goes:** each matching prompt together with Claude's reply to it. Other exchanges in the same conversation stay. The transcript files stay too, so `episodic-memory show` can still open these conversations.
+- **What keeps them out:** the text is saved on its own line in `exclude-prompts.txt`, in the `conversation-index` folder (the command prints the full path). Sync and every command that indexes, `--rebuild` and `--repair` included, leave such prompts out. If nothing matches, nothing is saved.
+- **To bring them back,** delete the line and run `episodic-memory index --repair`, with `--no-summaries` to avoid Claude calls. A conversation that was synced while its prompts were excluded can stay without a summary.
+- **To block a prompt that isn't indexed yet,** add a line to the file yourself. Lines under 10 characters are ignored, and `#` doesn't start a comment. Don't use this to remove prompts that are already indexed: `--repair` and sync then drop them only from conversations that also have other prompts.
 
 ## MCP Server
 
