@@ -25287,7 +25287,10 @@ async function searchConversations(query, options = {}) {
     await initEmbeddings();
     const queryEmbedding = await generateQueryEmbedding(query);
     const k2 = limit * 3;
-    const candidateClause = sidechainClause || filterClause ? `AND vec.id IN (SELECT e.id FROM exchanges AS e WHERE 1=1 ${sidechainClause} ${filterClause})` : "";
+    const candidateClause = sidechainClause || filterClause ? `AND vec.id IN (
+          SELECT e.id FROM exchanges AS e
+          WHERE e.id IN (SELECT id FROM vec_exchanges) ${sidechainClause} ${filterClause}
+        )` : "";
     const stmt = db.prepare(`
       SELECT
         ${EXCHANGE_SELECT_COLUMNS},

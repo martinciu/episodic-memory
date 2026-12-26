@@ -101,6 +101,19 @@ describe('vector search: filters apply before the nearest rows are picked', () =
     expect(await searchIds({ project: 'wanted', limit: 1 })).toEqual([]);
   });
 
+  // Rows have no vector while the vector table is being rebuilt for a new dimension.
+  it('passes over a matching row that has no vector', async () => {
+    seed([
+      { id: 'no-vector', angle: 1, project: 'wanted' },
+      { id: 'target', angle: 1, project: 'wanted' },
+    ]);
+    const db = initDatabase();
+    db.prepare('DELETE FROM vec_exchanges WHERE id = ?').run('no-vector');
+    db.close();
+
+    expect(await searchIds({ project: 'wanted', limit: 5 })).toEqual(['target']);
+  });
+
   it('finds subagent rows with a project filter, below an equally near main row', async () => {
     seed([
       ...NEARER_ROWS,
