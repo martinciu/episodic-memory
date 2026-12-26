@@ -5,6 +5,7 @@ import { suppressConsole } from './test-utils.js';
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
+import Database from 'better-sqlite3';
 import { initDatabase, insertExchange } from '../src/db.js';
 import { ConversationExchange } from '../src/types.js';
 import { summarizeConversation } from '../src/summarizer.js';
@@ -655,8 +656,9 @@ describe('transcripts out of step with the index', () => {
     db.close();
   }
 
+  /** Read without initDatabase(), which would correct a wrong project before the assertion sees it. */
   function rowsOf(archivePath: string): Array<{ project: string; user_message: string; line_start: number; line_end: number }> {
-    const db = initDatabase();
+    const db = new Database(process.env.TEST_DB_PATH!, { readonly: true });
     const rows = db
       .prepare('SELECT project, user_message, line_start, line_end FROM exchanges WHERE archive_path = ? ORDER BY line_start')
       .all(archivePath) as ReturnType<typeof rowsOf>;

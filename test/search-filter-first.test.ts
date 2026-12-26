@@ -63,8 +63,8 @@ function seed(rows: Row[]): void {
   db.close();
 }
 
-async function searchIds(options: SearchOptions): Promise<string[]> {
-  const results = await searchConversations('query', { mode: 'vector', ...options });
+async function searchIds(options: SearchOptions, query = 'query'): Promise<string[]> {
+  const results = await searchConversations(query, { mode: 'vector', ...options });
   return results.map(result => result.exchange.id);
 }
 
@@ -83,6 +83,59 @@ describe('vector search: filters apply before the nearest rows are picked', () =
     ]);
 
     expect(await searchIds({ ...options, limit: 1 })).toEqual(['target']);
+  });
+
+  it('applies all the filters together', async () => {
+    const match = {
+      project: 'wanted',
+      sessionId: 'wanted',
+      gitBranch: 'wanted',
+      timestamp: '2026-03-01T12:00:00.000Z',
+    };
+    // Each decoy is nearer than the target and fails one filter only.
+    seed([
+      { ...match, id: 'other-project', angle: 0.1, project: 'other-project' },
+      { ...match, id: 'other-session', angle: 0.2, sessionId: 'other-session' },
+      { ...match, id: 'other-branch', angle: 0.3, gitBranch: 'other-branch' },
+      { ...match, id: 'too-old', angle: 0.4, timestamp: '2026-01-01T12:00:00.000Z' },
+      { ...match, id: 'too-new', angle: 0.5, timestamp: '2026-05-01T12:00:00.000Z' },
+      { ...match, id: 'sidechain', angle: 0.6, isSidechain: true },
+      { ...match, id: 'target', angle: 1 },
+    ]);
+
+    expect(await searchIds({
+      project: 'wanted',
+      session_id: 'wanted',
+      git_branch: 'wanted',
+      after: '2026-02-01',
+      before: '2026-04-01',
+      include_sidechains: false,
+      limit: 1,
+    })).toEqual(['target']);
+  });
+
+  it('applies the filter to both the vector and the text matches in both mode', async () => {
+    seed([
+      ...NEARER_ROWS.map(row => ({ ...row, userMessage: 'needle' })),
+      { id: 'vector-hit', angle: 1, project: 'wanted' },
+      { id: 'text-hit', angle: 2, project: 'wanted', userMessage: 'needle' },
+    ]);
+
+    expect(await searchIds({ mode: 'both', project: 'wanted', limit: 1 }, 'needle'))
+      .toEqual(['vector-hit', 'text-hit']);
+  });
+
+  // The sidechain penalty reorders the fetched rows, so more than `limit` must be fetched.
+  it.each<[string, SearchOptions]>([
+    ['no filter', {}],
+    ['a project filter', { project: 'wanted' }],
+  ])('lets a main row pass a slightly nearer sidechain row: %s', async (_name, options) => {
+    seed([
+      { id: 'sidechain', angle: 0.3, project: 'wanted', isSidechain: true },
+      { id: 'main', angle: 0.301, project: 'wanted' },
+    ]);
+
+    expect(await searchIds({ ...options, limit: 1 })).toEqual(['main']);
   });
 
   it('returns only the matching rows when there are fewer than the limit', async () => {
@@ -114,11 +167,11 @@ describe('vector search: filters apply before the nearest rows are picked', () =
     expect(await searchIds({ project: 'wanted', limit: 5 })).toEqual(['target']);
   });
 
-  it('finds subagent rows with a project filter, below an equally near main row', async () => {
+  it('finds subagent rows with a project filter, below a slightly farther main row', async () => {
     seed([
       ...NEARER_ROWS,
       { id: 'subagent', angle: 1, project: 'proj', isSidechain: true },
-      { id: 'main', angle: 1, project: 'proj' },
+      { id: 'main', angle: 1.001, project: 'proj' },
     ]);
 
     expect(await searchIds({ project: 'proj', limit: 5 })).toEqual(['main', 'subagent']);

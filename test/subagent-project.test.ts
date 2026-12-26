@@ -67,8 +67,9 @@ describe('sync: the project of a subagent transcript', () => {
     expect(result.errors).toEqual([]);
   }
 
+  /** Read without initDatabase(), which would correct a wrong project before the assertion sees it. */
   function query(sql: string, ...params: string[]): unknown[] {
-    const db = initDatabase();
+    const db = new Database(process.env.TEST_DB_PATH!, { readonly: true });
     try {
       return db.prepare(sql).all(...params);
     } finally {

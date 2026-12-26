@@ -108,6 +108,37 @@ describe('index-cli prune of subagent rows', () => {
     expect(remaining()).toEqual([{ id: 'main', project: 'proj' }]);
   });
 
+  it('prune --excluded --dry-run counts those rows and deletes nothing', () => {
+    seed(
+      { id: 'main', project: 'proj', file: join('proj', ...MAIN) },
+      { id: 'subagent', project: 'proj', file: join('proj', ...SUBAGENT) },
+      { id: 'workflow', project: 'proj', file: join('proj', ...WORKFLOW) },
+    );
+
+    const { status, stdout } = run(
+      { CONVERSATION_SEARCH_EXCLUDE_PROJECTS: 'subagents' },
+      'prune', '--excluded', '--dry-run',
+    );
+
+    expect(status).toBe(0);
+    expect(stdout).toMatch(/exchanges +: 2\n/);
+    expect(remaining()).toEqual([
+      { id: 'main', project: 'proj' },
+      { id: 'subagent', project: 'proj' },
+      { id: 'workflow', project: 'proj' },
+    ]);
+  });
+
+  it('prune --project matches project names only, not the folders of a transcript', () => {
+    seed({ id: 'subagent', project: 'proj', file: join('proj', ...SUBAGENT) });
+
+    const { status, stdout } = run({}, 'prune', '--project', 'subagents');
+
+    expect(status).toBe(0);
+    expect(stdout).toMatch(/exchanges +: 0\n/);
+    expect(remaining()).toEqual([{ id: 'subagent', project: 'proj' }]);
+  });
+
   it('prune --project proj as the first command after the upgrade removes its subagent rows', () => {
     seed(
       { id: 'main', project: 'proj', file: join('proj', ...MAIN) },
