@@ -718,9 +718,12 @@ describe('transcripts out of step with the index', () => {
     expect(await verifyIndex()).toEqual(NO_ISSUES);
   });
 
-  it('reports and indexes a subagent transcript with no rows, without summarizing (#34)', async () => {
+  it.each([
+    ['subagent', 'subagents/agent-abc123.jsonl'],
+    ['workflow', 'subagents/workflows/wf_12ab-34c/agent-def456.jsonl']
+  ])('reports and indexes a %s transcript with no rows, without summarizing (#34)', async (_kind, sessionFile) => {
     const conversationPath = archive(
-      'project/a8868824-cd73-4ec9-92e5-a3fb4e827c61/subagents/agent-abc123.jsonl',
+      `project/a8868824-cd73-4ec9-92e5-a3fb4e827c61/${sessionFile}`,
       userAssistantLines('Subagent task', 'Subagent result')
     );
 
