@@ -17,12 +17,16 @@ Search your episodic memory of past Claude Code, Codex, and opencode conversatio
 | `limit` | `number` | No | Maximum results to return, 1-50 (default: 10) |
 | `after` | `string` | No | Only return conversations after this date (YYYY-MM-DD) |
 | `before` | `string` | No | Only return conversations before this date (YYYY-MM-DD) |
+| `project` | `string` | No | Only return this project, by the exact name shown in results. Includes its subagent runs |
+| `session_id` | `string` | No | Only return this session (exact match) |
+| `git_branch` | `string` | No | Only return this git branch (exact match) |
+| `include_sidechains` | `boolean` | No | Include subagent and workflow conversations, ranked below main-thread matches (default: `true`) |
 | `response_format` | `"markdown"` \| `"json"` | No | Output format (default: `"markdown"`) |
 
 ### Search Modes
 
 - **`vector`** - Semantic similarity search using embeddings
-- **`text`** - Exact text matching (case-insensitive)
+- **`text`** - Text matching: every word of the query must appear in the exchange (case-insensitive for ASCII letters)
 - **`both`** - Combined semantic + text search (default, recommended)
 
 ### Single-Concept Search
@@ -129,9 +133,9 @@ Both tools return errors as text content with `isError: true`:
 
 ## Performance Notes
 
-- **Search** is fast (< 100ms typically)
+- **Search** is fast (typically under 100 ms, up to about 0.25 s with a broad filter on a large index)
 - **Read** can be slow for large conversations
   - Use `startLine`/`endLine` to paginate
   - Conversations can be 1000+ lines
 - Vector search uses sqlite-vec with cached embeddings
-- Text search uses SQLite FTS5 full-text index
+- Text search matches each word with SQL `LIKE`; there is no full-text index

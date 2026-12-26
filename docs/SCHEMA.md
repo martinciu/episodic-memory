@@ -15,8 +15,9 @@ CREATE TABLE exchanges (
   assistant_message TEXT NOT NULL,
 
   -- Location
-  project TEXT NOT NULL,      -- First folder under the archive, or for harnesses that
-                              -- record one, the name of the working directory
+  project TEXT NOT NULL,      -- Claude Code: the first folder under the archive.
+                              -- Codex, Cursor, opencode, Oh My Pi: the name of the working
+                              -- directory, or that folder when none is known
   archive_path TEXT NOT NULL,
   line_start INTEGER NOT NULL,
   line_end INTEGER NOT NULL,

@@ -130,8 +130,8 @@ src/
   summarizer.ts          # Claude Agent SDK calls; persistSession: false guard
   reconcile.ts           # swaps a transcript's rows for a fresh parse; embeds first, then one transaction
   verify.ts              # index --verify / --repair
-  db.ts                  # schema + migrations (incl. cascade + embedding_version)
-  paths.ts               # config/index/archive directory resolution
+  db.ts                  # schema + migrations (incl. cascade + embedding_version); corrects old subagent rows' project on open
+  paths.ts               # config/index/archive directory resolution; project and excluded folders of an archive path
   parser.ts              # JSONL transcript → exchanges
   mcp-server.ts          # MCP tool surface (search, read)
   version.ts             # GENERATED — do not edit
