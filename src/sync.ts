@@ -2,7 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import { StringDecoder } from 'string_decoder';
 import { SUMMARIZER_CONTEXT_MARKER } from './constants.js';
-import { getExcludedProjects, findJsonlFiles, statIfExists } from './paths.js';
+import { getExcludedProjects, findJsonlFiles, projectFromArchivePath, statIfExists } from './paths.js';
 import { loadExcludedPrompts } from './prompt-rules.js';
 import { formatErrorSentinel, isSubagentTranscript, shouldQueueForSummary } from './summary-sentinel.js';
 import { getMaxMessageBytes } from './message-size.js';
@@ -332,7 +332,7 @@ export async function syncConversations(
           // The whole file is compared with its rows: an exchange still running at the
           // previous sync has grown since, so its row holds cut-off text and has to be
           // replaced. Unchanged rows aren't re-embedded (#152).
-          const project = path.basename(path.dirname(file));
+          const project = projectFromArchivePath(destDir, file);
           const exchanges = await parseConversation(file, project, file);
           const { inserted, removed, truncated } =
             await reconcileConversation(db, file, exchanges, generateExchangeEmbedding);
@@ -398,7 +398,7 @@ export async function syncConversations(
       }
 
       try {
-        const project = path.basename(path.dirname(filePath));
+        const project = projectFromArchivePath(destDir, filePath);
         const exchanges = await parseConversation(filePath, project, filePath);
 
         if (exchanges.length === 0) {

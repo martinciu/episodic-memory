@@ -5,6 +5,7 @@ import { suppressConsole } from './test-utils.js';
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
+import Database from 'better-sqlite3';
 import { initDatabase, insertExchange } from '../src/db.js';
 import { ConversationExchange } from '../src/types.js';
 import { summarizeConversation } from '../src/summarizer.js';
@@ -655,8 +656,9 @@ describe('transcripts out of step with the index', () => {
     db.close();
   }
 
+  /** Read without initDatabase(), which would correct a wrong project before the assertion sees it. */
   function rowsOf(archivePath: string): Array<{ project: string; user_message: string; line_start: number; line_end: number }> {
-    const db = initDatabase();
+    const db = new Database(process.env.TEST_DB_PATH!, { readonly: true });
     const rows = db
       .prepare('SELECT project, user_message, line_start, line_end FROM exchanges WHERE archive_path = ? ORDER BY line_start')
       .all(archivePath) as ReturnType<typeof rowsOf>;
@@ -718,9 +720,12 @@ describe('transcripts out of step with the index', () => {
     expect(await verifyIndex()).toEqual(NO_ISSUES);
   });
 
-  it('reports and indexes a subagent transcript with no rows, without summarizing (#34)', async () => {
+  it.each([
+    ['subagent', 'subagents/agent-abc123.jsonl'],
+    ['workflow', 'subagents/workflows/wf_12ab-34c/agent-def456.jsonl']
+  ])('reports and indexes a %s transcript with no rows, without summarizing (#34)', async (_kind, sessionFile) => {
     const conversationPath = archive(
-      'project/a8868824-cd73-4ec9-92e5-a3fb4e827c61/subagents/agent-abc123.jsonl',
+      `project/a8868824-cd73-4ec9-92e5-a3fb4e827c61/${sessionFile}`,
       userAssistantLines('Subagent task', 'Subagent result')
     );
 
@@ -729,9 +734,9 @@ describe('transcripts out of step with the index', () => {
 
     await repairIndex(issues);
 
-    // The project is the transcript's own directory, the value sync stores.
+    // The project is the first folder under the archive, as sync stores it.
     expect(rowsOf(conversationPath)).toEqual([
-      { project: 'subagents', user_message: 'Subagent task', line_start: 1, line_end: 2 }
+      { project: 'project', user_message: 'Subagent task', line_start: 1, line_end: 2 }
     ]);
     expect(summarizeConversation).not.toHaveBeenCalled();
     expect(fs.existsSync(summaryPathOf(conversationPath))).toBe(false);

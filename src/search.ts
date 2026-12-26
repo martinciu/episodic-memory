@@ -196,11 +196,24 @@ export async function searchConversations(
 
   if (mode === 'vector' || mode === 'both') {
     // Vector similarity search.
-    // vec0 applies KNN before the WHERE clause and before our sidechain
-    // de-rank, so we over-fetch candidates and trim after the final ordering.
+    // vec0 picks the k nearest rows before an ordinary WHERE clause runs, so a
+    // narrow filter could leave none of them. Handing it the ids that pass the
+    // filters makes it pick the nearest among those. Only ids that have a vector
+    // may be among them: in sqlite-vec 0.1.9, one that has none (a row not yet
+    // re-embedded after the vector table was rebuilt for a new dimension) makes
+    // the whole search return nothing.
+    // We still over-fetch and trim after the final ordering, because the
+    // sidechain de-rank can move a main-thread row from outside the nearest
+    // `limit` into them.
     await initEmbeddings();
     const queryEmbedding = await generateQueryEmbedding(query);
     const k = limit * 3;
+    const candidateClause = sidechainClause || filterClause
+      ? `AND vec.id IN (
+          SELECT e.id FROM exchanges AS e
+          WHERE e.id IN (SELECT id FROM vec_exchanges) ${sidechainClause} ${filterClause}
+        )`
+      : '';
 
     const stmt = db.prepare(`
       SELECT
@@ -210,8 +223,7 @@ export async function searchConversations(
       JOIN exchanges AS e ON vec.id = e.id
       WHERE vec.embedding MATCH ?
         AND k = ?
-        ${sidechainClause}
-        ${filterClause}
+        ${candidateClause}
       ORDER BY (vec.distance + e.is_sidechain * ?) ASC
     `);
 

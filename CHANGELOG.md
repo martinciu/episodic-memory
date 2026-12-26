@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.6.0-martinciu.6] - 2026-12-26 (fork: martinciu/episodic-memory)
+
+A project filter now finds the work of subagents, and filtered searches no longer come up short. Your index needs no repair or re-embedding after the upgrade.
+
+### Fixed
+- **Subagent runs belong to their project.** A project filter finds them, and results name the real project instead of `subagents` or `wf_…`. On one machine this concerned 3,725 rows. Existing rows are corrected the first time a sync, search or index command runs, in under a second, with no repair or re-embedding (#39).
+- **`index prune --project` and `--excluded` no longer leave the text of subagent runs behind.** `--excluded` removes what is already indexed for the names on the exclude list, matched by project or folder name, so `subagents` in `exclude.txt` covers workflow runs too. Both now say when the sessions they removed can be indexed again (#39).
+- **Searches with a filter (project, dates, session, branch, main thread only) no longer come up short.** Before, semantic search took the rows nearest to your query from the whole index, 30 at the default limit, and only then applied the filter: in a test, 66 of 200 project searches returned fewer than 10 semantic matches, now none. A filtered search now returns the nearest matches within the filter, up to the limit, so weaker ones can appear at the end. A search for several concepts at once can list weak matches too when the filter is narrow, so check the percentages. Filtered searches take a little longer: on 38,000 test rows, about 0.07 s with a filter that matches 1% of them and 0.15–0.25 s with one that covers most of them, against 0.04 s without a filter (#39).
+- **`stats` counts subagent transcripts under their real project** once the rows are corrected, so its project list changes (#39).
+
 ## [1.6.0-martinciu.5] - 2026-12-26 (fork: martinciu/episodic-memory)
 
 You can now clear automated prompts out of your search results and keep them out. Your index needs no repair or re-embedding after the upgrade.

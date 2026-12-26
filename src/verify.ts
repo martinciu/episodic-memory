@@ -3,7 +3,15 @@ import path from 'path';
 import { parseConversation } from './parser.js';
 import { initDatabase } from './db.js';
 import { readLines } from './lines.js';
-import { getArchiveDir, getExcludedProjects, findJsonlFiles, statIfExists } from './paths.js';
+import {
+  archiveFolders,
+  findJsonlFiles,
+  getArchiveDir,
+  getExcludedProjects,
+  isInExcludedFolder,
+  projectFromArchivePath,
+  statIfExists,
+} from './paths.js';
 import { diffRows, loadIndexedTranscripts, reconcileConversation } from './reconcile.js';
 import { formatErrorSentinel, hasRealSummary, isErroredSentinel, isSubagentTranscript } from './summary-sentinel.js';
 import { shouldSkipConversation } from './sync.js';
@@ -65,11 +73,11 @@ export function printCorrupted(issues: VerificationResult): void {
 
 /**
  * Whether the rows of a path that wasn't found in the archive may be deleted: its file is
- * gone, its project is excluded, or it lies outside the archive.
+ * gone, one of its folders is excluded, or it lies outside the archive.
  */
 function isOrphaned(archivePath: string, archiveDir: string, excludedDirs: ReadonlySet<string>): boolean {
-  const folders = path.relative(archiveDir, archivePath).split(path.sep).slice(0, -1);
-  if (folders[0] === '..' || folders.some(folder => excludedDirs.has(folder))) return true;
+  const outsideArchive = archiveFolders(archiveDir, archivePath) === null;
+  if (outsideArchive || isInExcludedFolder(archiveDir, archivePath, excludedDirs)) return true;
   // Listing the archive skips folders it can't read, so ask for the file itself. Any
   // error other than "gone" is thrown, which stops before repair deletes anything.
   return statIfExists(archivePath) === null;
@@ -249,9 +257,8 @@ export async function repairIndex(issues: VerificationResult, options: VerifyOpt
   for (const conversationPath of toRepair) {
     console.log(`Re-indexing: ${conversationPath}`);
     try {
-      // The same project value as sync stores. For a subagent transcript that is
-      // "subagents", while rows written by `index` hold the real project (#39).
-      const project = path.basename(path.dirname(conversationPath));
+      // The same project value as sync stores.
+      const project = projectFromArchivePath(archiveDir, conversationPath);
       const exchanges = await parseConversation(conversationPath, project, conversationPath);
 
       if (exchanges.length === 0) {

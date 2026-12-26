@@ -15,7 +15,9 @@ CREATE TABLE exchanges (
   assistant_message TEXT NOT NULL,
 
   -- Location
-  project TEXT NOT NULL,
+  project TEXT NOT NULL,      -- Claude Code: the first folder under the archive.
+                              -- Codex, Cursor, opencode, Oh My Pi: the name of the working
+                              -- directory, or that folder when none is known
   archive_path TEXT NOT NULL,
   line_start INTEGER NOT NULL,
   line_end INTEGER NOT NULL,
@@ -104,3 +106,5 @@ Schema changes are applied via migrations in `src/db.ts`:
 3. Populate with data from re-indexing if needed
 
 Migrations are idempotent - safe to run multiple times.
+
+`initDatabase()` also corrects the `project` of subagent rows written by older versions. Those rows held the name of the transcript's own folder (`subagents`, `wf_…`); they get the name of the first folder under the archive.

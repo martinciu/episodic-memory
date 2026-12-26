@@ -196,6 +196,40 @@ export function getArchiveDir() {
     return ensureDir(path.join(getSuperpowersDir(), 'conversation-archive'));
 }
 /**
+ * The folders between the archive root and a file under it, outermost first, without the
+ * file name. Null when the path isn't under the archive.
+ */
+export function archiveFolders(archiveDir, archivePath) {
+    const relative = path.relative(archiveDir, archivePath);
+    // On Windows there is no relative path to another drive, so the result is absolute.
+    if (path.isAbsolute(relative))
+        return null;
+    const segments = relative.split(path.sep);
+    return segments[0] === '..' ? null : segments.slice(0, -1);
+}
+/**
+ * The project name an archived transcript's path gives: the first folder under the archive.
+ * A subagent transcript lies deeper, in folders that belong to its session (#39).
+ *
+ * That is the project of a Claude Code transcript. Codex, Cursor, opencode and Oh My Pi
+ * sessions are named after their working directory, and the parser falls back to this name
+ * when it finds none.
+ *
+ * Throws when the path is in no folder of the archive: any other folder's name would be a
+ * wrong project, stored without a trace.
+ */
+export function projectFromArchivePath(archiveDir, archivePath) {
+    const project = archiveFolders(archiveDir, archivePath)?.[0];
+    if (project === undefined) {
+        throw new Error(`Not in a project folder of the archive ${archiveDir}: ${archivePath}`);
+    }
+    return project;
+}
+/** Whether any folder of an archived transcript's path is excluded. False outside the archive. */
+export function isInExcludedFolder(archiveDir, archivePath, excluded) {
+    return archiveFolders(archiveDir, archivePath)?.some(folder => excluded.has(folder)) ?? false;
+}
+/**
  * Get conversation index directory
  */
 export function getIndexDir() {
@@ -226,13 +260,14 @@ export function getExcludedPromptsPath() {
     return path.join(getIndexDir(), 'exclude-prompts.txt');
 }
 /**
- * Get list of projects to exclude from indexing
- * Configurable via env var or config file
+ * Get the names on the exclude list, from the env var or else the config file.
+ * Indexing skips the folders with these names, at any depth; `prune --excluded` also
+ * matches them against project names.
  */
 export function getExcludedProjects() {
     // Check env variable first
     if (process.env.CONVERSATION_SEARCH_EXCLUDE_PROJECTS) {
-        return process.env.CONVERSATION_SEARCH_EXCLUDE_PROJECTS.split(',').map(p => p.trim());
+        return process.env.CONVERSATION_SEARCH_EXCLUDE_PROJECTS.split(',').map(p => p.trim()).filter(Boolean);
     }
     // Check for config file
     const configPath = getExcludeConfigPath();

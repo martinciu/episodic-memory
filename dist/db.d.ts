@@ -25,6 +25,34 @@ export declare function migrateToolCallsCascade(db: Database.Database): void;
  * returns no hits for not-yet-migrated rows; text search is unaffected.
  */
 export declare function migrateVecDimension(db: Database.Database): void;
+interface MisnamedRow {
+    id: string;
+    /** The project the row has now: the name of the transcript's nearest folder. */
+    stored: string;
+    /** The project it should have. */
+    project: string;
+}
+/**
+ * Subagent transcripts lie in folders below their project's, and their rows used to be
+ * stored under the nearest folder's name, `subagents` or `wf_…`, not the project's (#39).
+ * Find the rows that still are.
+ *
+ * The name alone doesn't decide: a Codex session in a directory called `subagents` has that
+ * project rightly. A row is wrong only when its project is the name of its nearest folder
+ * and the first folder under the archive is another one.
+ */
+export declare function findMisnamedSubagentRows(db: Database.Database): MisnamedRow[];
+/**
+ * Correct the project of the rows findMisnamedSubagentRows() finds, in place.
+ *
+ * It runs on every initDatabase(), because an older plugin version may still be writing
+ * such rows. `stats` opens the file read-only, without it.
+ *
+ * Returns the number of rows corrected. Never throws: a database that can't be corrected
+ * now (busy, full, …) must stay usable, and a later open tries again. A caller that can't
+ * work with rows left under the old name has to look for them itself.
+ */
+export declare function correctSubagentProjects(db: Database.Database): number;
 export declare function initDatabase(): Database.Database;
 export declare function insertExchange(db: Database.Database, exchange: ConversationExchange, embedding: number[], toolNames?: string[]): void;
 export declare function getAllExchanges(db: Database.Database): Array<{
@@ -33,3 +61,4 @@ export declare function getAllExchanges(db: Database.Database): Array<{
 }>;
 export declare function getFileLastIndexed(db: Database.Database, archivePath: string): number | null;
 export declare function deleteExchange(db: Database.Database, id: string): void;
+export {};

@@ -24819,6 +24819,18 @@ function getSuperpowersDir() {
   }
   return ensureDir(dir);
 }
+function getArchiveDir() {
+  if (process.env.TEST_ARCHIVE_DIR) {
+    return ensureDir(process.env.TEST_ARCHIVE_DIR);
+  }
+  return ensureDir(path.join(getSuperpowersDir(), "conversation-archive"));
+}
+function archiveFolders(archiveDir, archivePath) {
+  const relative = path.relative(archiveDir, archivePath);
+  if (path.isAbsolute(relative)) return null;
+  const segments = relative.split(path.sep);
+  return segments[0] === ".." ? null : segments.slice(0, -1);
+}
 function getIndexDir() {
   return ensureDir(path.join(getSuperpowersDir(), "conversation-index"));
 }
@@ -24923,6 +24935,40 @@ function migrateVecDimension(db) {
   console.log(`Migrating vec_exchanges to ${EMBEDDING_DIM}-dim embeddings (stale vectors will be re-embedded in the background)...`);
   db.exec("DROP TABLE vec_exchanges");
 }
+function findMisnamedSubagentRows(db) {
+  const candidates = db.prepare(
+    `SELECT id, project, archive_path AS archivePath FROM exchanges
+     WHERE project = 'subagents' OR project GLOB 'wf_*'`
+  ).all();
+  if (candidates.length === 0) return [];
+  const archiveDir = getArchiveDir();
+  return candidates.flatMap(({ id, project: stored, archivePath }) => {
+    const folders = archiveFolders(archiveDir, archivePath);
+    return folders && folders.at(-1) === stored && folders[0] !== stored ? [{ id, stored, project: folders[0] }] : [];
+  });
+}
+function correctSubagentProjects(db) {
+  let wrong = [];
+  try {
+    wrong = findMisnamedSubagentRows(db);
+    if (wrong.length === 0) return 0;
+    const update = db.prepare("UPDATE exchanges SET project = ? WHERE id = ? AND project = ?");
+    const corrected = db.transaction(() => wrong.reduce(
+      (changes, row) => changes + update.run(row.project, row.id, row.stored).changes,
+      0
+    )).immediate();
+    if (corrected > 0) {
+      console.error(`episodic-memory: corrected the project of ${corrected} subagent row(s)`);
+    }
+    return corrected;
+  } catch (error51) {
+    const rows = wrong.length > 0 ? `${wrong.length} subagent row(s)` : "subagent rows";
+    console.error(
+      `episodic-memory: could not correct the project of ${rows}, will retry the next time the database is opened: ${error51 instanceof Error ? error51.message : error51}`
+    );
+    return 0;
+  }
+}
 function initDatabase() {
   const dbPath = getDbPath();
   const dbDir = path2.dirname(dbPath);
@@ -25009,6 +25055,7 @@ function initDatabase() {
   db.exec(`
     CREATE INDEX IF NOT EXISTS idx_tool_exchange ON tool_calls(exchange_id)
   `);
+  correctSubagentProjects(db);
   return db;
 }
 
@@ -25243,6 +25290,10 @@ async function searchConversations(query, options = {}) {
     await initEmbeddings();
     const queryEmbedding = await generateQueryEmbedding(query);
     const k2 = limit * 3;
+    const candidateClause = sidechainClause || filterClause ? `AND vec.id IN (
+          SELECT e.id FROM exchanges AS e
+          WHERE e.id IN (SELECT id FROM vec_exchanges) ${sidechainClause} ${filterClause}
+        )` : "";
     const stmt = db.prepare(`
       SELECT
         ${EXCHANGE_SELECT_COLUMNS},
@@ -25251,8 +25302,7 @@ async function searchConversations(query, options = {}) {
       JOIN exchanges AS e ON vec.id = e.id
       WHERE vec.embedding MATCH ?
         AND k = ?
-        ${sidechainClause}
-        ${filterClause}
+        ${candidateClause}
       ORDER BY (vec.distance + e.is_sidechain * ?) ASC
     `);
     results = stmt.all(
@@ -27277,7 +27327,7 @@ function formatCursorConversationAsMarkdown(lines) {
 }
 
 // src/version.ts
-var VERSION = "1.6.0-martinciu.5";
+var VERSION = "1.6.0-martinciu.6";
 
 // src/mcp-server.ts
 import fs5 from "fs";

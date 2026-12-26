@@ -25,8 +25,8 @@ Search indexed conversations using semantic similarity or exact text matching.
 MODES:
   (default)      Combined vector + text search
   --vector       Vector similarity only (semantic)
-  --text         Exact substring matching only (whole query matched verbatim;
-                 best for git SHAs, error codes — not natural language)
+  --text         Text matching only: every word of the query must appear in the
+                 exchange (best for git SHAs, error codes — not natural language)
 
 OPTIONS:
   --after DATE          Only conversations after YYYY-MM-DD
