@@ -25287,6 +25287,7 @@ async function searchConversations(query, options = {}) {
     await initEmbeddings();
     const queryEmbedding = await generateQueryEmbedding(query);
     const k2 = limit * 3;
+    const candidateClause = sidechainClause || filterClause ? `AND vec.id IN (SELECT e.id FROM exchanges AS e WHERE 1=1 ${sidechainClause} ${filterClause})` : "";
     const stmt = db.prepare(`
       SELECT
         ${EXCHANGE_SELECT_COLUMNS},
@@ -25295,8 +25296,7 @@ async function searchConversations(query, options = {}) {
       JOIN exchanges AS e ON vec.id = e.id
       WHERE vec.embedding MATCH ?
         AND k = ?
-        ${sidechainClause}
-        ${filterClause}
+        ${candidateClause}
       ORDER BY (vec.distance + e.is_sidechain * ?) ASC
     `);
     results = stmt.all(

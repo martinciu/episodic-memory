@@ -165,11 +165,17 @@ export async function searchConversations(query, options = {}) {
     const { sql: filterClause, params: filterParams } = buildSearchFilters(options);
     if (mode === 'vector' || mode === 'both') {
         // Vector similarity search.
-        // vec0 applies KNN before the WHERE clause and before our sidechain
-        // de-rank, so we over-fetch candidates and trim after the final ordering.
+        // vec0 picks the k nearest rows before an ordinary WHERE clause runs, so a
+        // narrow filter could leave none of them. Handing it the ids that pass the
+        // filters makes it pick the nearest among those. We still over-fetch and
+        // trim after the final ordering, because the sidechain de-rank can move a
+        // main-thread row from outside the nearest `limit` into them.
         await initEmbeddings();
         const queryEmbedding = await generateQueryEmbedding(query);
         const k = limit * 3;
+        const candidateClause = sidechainClause || filterClause
+            ? `AND vec.id IN (SELECT e.id FROM exchanges AS e WHERE 1=1 ${sidechainClause} ${filterClause})`
+            : '';
         const stmt = db.prepare(`
       SELECT
         ${EXCHANGE_SELECT_COLUMNS},
@@ -178,8 +184,7 @@ export async function searchConversations(query, options = {}) {
       JOIN exchanges AS e ON vec.id = e.id
       WHERE vec.embedding MATCH ?
         AND k = ?
-        ${sidechainClause}
-        ${filterClause}
+        ${candidateClause}
       ORDER BY (vec.distance + e.is_sidechain * ?) ASC
     `);
         results = stmt.all(Buffer.from(new Float32Array(queryEmbedding).buffer), k, ...filterParams, SIDECHAIN_DISTANCE_PENALTY);
