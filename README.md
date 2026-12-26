@@ -450,6 +450,27 @@ Conversations containing this marker anywhere in their content will be archived 
 
 The marker can appear in any message (user or assistant) and excludes the entire conversation from the search index.
 
+### Removing automated prompts
+
+Scripts that call Claude, such as automated reviews, can fill the index with near-identical prompts that crowd real conversations out of search results. Remove them by how they begin:
+
+```bash
+# See what would go: number of prompts, conversations and projects (no writes)
+episodic-memory index prune --match "Review this change for security" --dry-run
+
+# Remove them, and keep prompts that start this way out from now on
+episodic-memory index prune --match "Review this change for security"
+
+# Return the freed space to disk
+episodic-memory index vacuum
+```
+
+- The text has to match from the first character of the prompt, upper and lower case included, and be at least 10 characters long. A prompt that only quotes it further on stays.
+- In a conversation with other exchanges, only the matching ones go.
+- The archived files stay, so `episodic-memory show` can still open these conversations.
+- Each text is saved on its own line in `exclude-prompts.txt`, next to the database. Every command that indexes, `--rebuild` and `--repair` included, leaves these prompts out. To bring them back, delete the line and run `episodic-memory index --repair`.
+- Adding a line to that file by hand only affects later indexing. To remove what is already indexed, run `prune --match`.
+
 ## MCP Server
 
 When installed as a Claude Code, Codex, or opencode plugin, episodic-memory provides an MCP (Model Context Protocol) server that exposes tools for searching and viewing conversations.

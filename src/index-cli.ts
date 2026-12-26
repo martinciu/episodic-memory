@@ -2,8 +2,9 @@
 import { verifyIndex, repairIndex, countRepairable, printCorrupted } from './verify.js';
 import { indexSession, indexUnprocessed, indexConversations } from './indexer.js';
 import { initDatabase } from './db.js';
-import { getDbPath, getArchiveDir, statIfExists, getExcludedProjects } from './paths.js';
-import { pruneProjects } from './prune.js';
+import { getDbPath, getArchiveDir, statIfExists, getExcludedProjects, getExcludedPromptsPath } from './paths.js';
+import { pruneMatching, pruneProjects } from './prune.js';
+import { addExcludedPrompt, loadExcludedPrompts, promptPrefixError } from './prompt-rules.js';
 import fs from 'fs';
 import path from 'path';
 import { getSyncLockPath } from './logging.js';
@@ -50,8 +51,63 @@ function getNoSummaries(): boolean {
 const concurrency = getConcurrency();
 const noSummaries = getNoSummaries();
 
+const PRUNE_USAGE =
+  'Usage: index-cli prune (--excluded | --project <name> | --match <prompt beginning>) [--dry-run]';
+
+/** `prune --match`: delete the prompts that begin with a text, and keep them out from now on. */
+function pruneByPrompt(prefix: string | undefined, dryRun: boolean): void {
+  const conflicting = process.argv.includes('--project') || process.argv.includes('--excluded');
+  if (prefix === undefined || prefix.startsWith('--') || conflicting) {
+    console.error(PRUNE_USAGE);
+    process.exit(1);
+  }
+  const problem = promptPrefixError(prefix);
+  if (problem) {
+    console.error(`Nothing pruned: ${problem}.`);
+    process.exit(1);
+  }
+
+  console.log(`Pruning prompts that start with: ${prefix}`);
+  const db = initDatabase();
+  try {
+    const preview = pruneMatching(db, prefix, { dryRun: true });
+    if (preview.exchangesDeleted === 0) {
+      console.log('No indexed prompt starts with this text. Nothing was changed.');
+      return;
+    }
+
+    // Save the rule first: if the delete is interrupted, running the command again finishes it.
+    if (!dryRun) addExcludedPrompt(prefix);
+    const res = dryRun ? preview : pruneMatching(db, prefix);
+
+    console.log(`  exchanges     : ${res.exchangesDeleted}`);
+    console.log(`  conversations : ${res.conversations}`);
+    console.log(`  tool_calls    : ${res.toolCallsDeleted}`);
+    console.log(`  vectors       : ${res.vectorsDeleted}`);
+    console.log(`  text freed    : ${(res.bytesFreed / 1024 ** 2).toFixed(1)} MB`);
+    console.log('  by project    :');
+    for (const { project, exchanges } of res.projects) console.log(`    ${exchanges}  ${project}`);
+
+    if (dryRun) {
+      console.log('\nDry run — nothing was deleted. Re-run without --dry-run to apply.');
+    } else {
+      console.log('\nRows removed. Run `index vacuum` to return the freed pages to disk.');
+      console.log(
+        `Prompts that start this way stay out of the index from now on. To bring them back, ` +
+          `remove the line from ${getExcludedPromptsPath()} and run \`index --repair\`.`
+      );
+    }
+  } finally {
+    db.close();
+  }
+}
+
 async function main() {
   try {
+    // Fail once and up front: every command below would otherwise report the
+    // same unreadable rule file for each conversation it parses.
+    loadExcludedPrompts();
+
     switch (command) {
       case 'index-session':
         const sessionId = process.argv[3];
@@ -147,6 +203,11 @@ async function main() {
         // Without this, removing an already-indexed project meant hand-written SQL.
         // See upstream obra#141.
         const dryRun = process.argv.includes('--dry-run');
+        const matchIdx = process.argv.indexOf('--match');
+        if (matchIdx !== -1) {
+          pruneByPrompt(process.argv[matchIdx + 1], dryRun);
+          break;
+        }
         const projectIdx = process.argv.findIndex(a => a === '--project');
         let targets: string[];
 
@@ -160,7 +221,7 @@ async function main() {
         } else if (projectIdx !== -1 && process.argv[projectIdx + 1]) {
           targets = [process.argv[projectIdx + 1]];
         } else {
-          console.error('Usage: index-cli prune (--excluded | --project <name>) [--dry-run]');
+          console.error(PRUNE_USAGE);
           process.exit(1);
         }
 

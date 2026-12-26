@@ -1,6 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import { readLines } from './lines.js';
+import { loadExcludedPrompts } from './prompt-rules.js';
 import crypto from 'crypto';
 async function detectConversationHarness(filePath) {
     const rl = readLines(filePath);
@@ -56,7 +57,19 @@ async function detectConversationHarness(filePath) {
     }
     return 'claude';
 }
+/**
+ * Every exchange of a transcript, except those whose user message starts with a
+ * prompt excluded by `index prune --match`. Indexing, sync, verify and repair all
+ * parse through here, so none of them can bring an excluded prompt back.
+ */
 export async function parseConversation(filePath, projectName, archivePath) {
+    const excluded = loadExcludedPrompts();
+    const exchanges = await parseByHarness(filePath, projectName, archivePath);
+    if (excluded.length === 0)
+        return exchanges;
+    return exchanges.filter(e => !excluded.some(prefix => e.userMessage.startsWith(prefix)));
+}
+async function parseByHarness(filePath, projectName, archivePath) {
     const harness = await detectConversationHarness(filePath);
     if (harness === 'codex') {
         return parseCodexConversation(filePath, projectName, archivePath);

@@ -1,4 +1,29 @@
 import Database from 'better-sqlite3';
+interface PruneCounts {
+    exchangesDeleted: number;
+    toolCallsDeleted: number;
+    vectorsDeleted: number;
+    /** Size of the user+assistant text removed. Not the on-disk saving — that needs VACUUM. */
+    bytesFreed: number;
+    dryRun: boolean;
+}
+export interface PruneResult extends PruneCounts {
+    projects: string[];
+}
+export interface PruneMatchResult extends PruneCounts {
+    prefix: string;
+    /** Transcripts with at least one matching exchange. */
+    conversations: number;
+    /** Matching exchanges per project, largest first. */
+    projects: Array<{
+        project: string;
+        exchanges: number;
+    }>;
+}
+export interface PruneOptions {
+    /** Count what would be removed without touching the database. */
+    dryRun?: boolean;
+}
 /**
  * Remove every indexed row belonging to a set of projects.
  *
@@ -10,17 +35,14 @@ import Database from 'better-sqlite3';
  * at which it can no longer help — so there needs to be a way to remove what is already
  * there.
  */
-export interface PruneResult {
-    projects: string[];
-    exchangesDeleted: number;
-    toolCallsDeleted: number;
-    vectorsDeleted: number;
-    /** Size of the user+assistant text removed. Not the on-disk saving — that needs VACUUM. */
-    bytesFreed: number;
-    dryRun: boolean;
-}
-export interface PruneOptions {
-    /** Count what would be removed without touching the database. */
-    dryRun?: boolean;
-}
 export declare function pruneProjects(db: Database.Database, projects: string[], options?: PruneOptions): PruneResult;
+/**
+ * Remove every indexed exchange whose user message starts with `prefix`.
+ *
+ * For automated prompts that share a project with real conversations, which the
+ * project list can't tell apart. This only deletes rows: save the prefix with
+ * addExcludedPrompt() first, or the next `index` or `index --repair` run indexes the
+ * archived transcripts again.
+ */
+export declare function pruneMatching(db: Database.Database, prefix: string, options?: PruneOptions): PruneMatchResult;
+export {};

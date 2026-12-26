@@ -1,4 +1,9 @@
 import { ConversationExchange } from './types.js';
+/**
+ * Every exchange of a transcript, except those whose user message starts with a
+ * prompt excluded by `index prune --match`. Indexing, sync, verify and repair all
+ * parse through here, so none of them can bring an excluded prompt back.
+ */
 export declare function parseConversation(filePath: string, projectName: string, archivePath: string): Promise<ConversationExchange[]>;
 /**
  * Cursor transcripts carry no workspace field; recover the working directory
