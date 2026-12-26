@@ -729,9 +729,9 @@ describe('transcripts out of step with the index', () => {
 
     await repairIndex(issues);
 
-    // The project is the transcript's own directory, the value sync stores.
+    // The project is the first folder under the archive, as sync stores it.
     expect(rowsOf(conversationPath)).toEqual([
-      { project: 'subagents', user_message: 'Subagent task', line_start: 1, line_end: 2 }
+      { project: 'project', user_message: 'Subagent task', line_start: 1, line_end: 2 }
     ]);
     expect(summarizeConversation).not.toHaveBeenCalled();
     expect(fs.existsSync(summaryPathOf(conversationPath))).toBe(false);

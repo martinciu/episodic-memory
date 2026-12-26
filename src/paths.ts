@@ -209,6 +209,36 @@ export function getArchiveDir(): string {
 }
 
 /**
+ * The folders between the archive root and a file under it, outermost first, without the
+ * file name. Null when the path isn't under the archive.
+ */
+export function archiveFolders(archiveDir: string, archivePath: string): string[] | null {
+  const relative = path.relative(archiveDir, archivePath);
+  // On Windows there is no relative path to another drive, so the result is absolute.
+  if (path.isAbsolute(relative)) return null;
+  const segments = relative.split(path.sep);
+  return segments[0] === '..' ? null : segments.slice(0, -1);
+}
+
+/**
+ * The project of an archived transcript: the first folder under the archive. A subagent
+ * transcript lies deeper, in folders that belong to its session (#39). Null when the path
+ * is in no folder of the archive.
+ */
+export function projectFromArchivePath(archiveDir: string, archivePath: string): string | null {
+  return archiveFolders(archiveDir, archivePath)?.[0] ?? null;
+}
+
+/** Whether any folder of an archived transcript's path is excluded. False outside the archive. */
+export function isInExcludedFolder(
+  archiveDir: string,
+  archivePath: string,
+  excluded: ReadonlySet<string>
+): boolean {
+  return archiveFolders(archiveDir, archivePath)?.some(folder => excluded.has(folder)) ?? false;
+}
+
+/**
  * Get conversation index directory
  */
 export function getIndexDir(): string {
