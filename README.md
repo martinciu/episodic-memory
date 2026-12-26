@@ -388,6 +388,7 @@ Common operations:
 - `--verify` - Check index health without repairing anything. Besides missing summaries and orphaned, outdated or corrupted files, it reports conversations that are out of step with the archive or missing from the index. Exits 1 when there is something to repair or a file is corrupted. If a sync is running, it prints `sync already running` and exits 0 without a report.
 - `--repair` - Fix what `--verify` reports, except corrupted files, which it only lists. It replaces only the rows that changed, so it can be interrupted and run again: conversations it has finished stay repaired, and the next run does the rest.
 - `--no-summaries` - Works with both `--verify` and `--repair`: missing summaries aren't reported and no Claude calls are made. Put it after the command, as in `episodic-memory index --repair --no-summaries`.
+- `--prune` - Remove what is already indexed; the transcript files stay. `--excluded` removes what is indexed for the names on the exclude list (`exclude.txt` or `CONVERSATION_SEARCH_EXCLUDE_PROJECTS`), matched by project or folder name, so `subagents` covers workflow runs too. Sync skips by folder name only, so a session that takes its project name from its working directory, as in Codex and Oh My Pi, can be indexed again later. `--project <name>` removes one project with its subagent runs. Add `--dry-run` to see the counts first. For `--match`, see [Removing automated prompts](#removing-automated-prompts).
 
 Conversations marked `DO NOT INDEX` (see [Excluding Conversations](#excluding-conversations)) are left alone by `--verify` and `--repair`, and by the commands that index: `--cleanup`, `--session`, `--rebuild` and `index` on its own. They aren't summarized or indexed, `--verify` and `--repair` don't report them, and any rows they already have stay. `--rebuild` deletes the whole database first, so it removes those rows too.
 
@@ -504,6 +505,7 @@ Search indexed conversations using semantic similarity or exact text matching.
 - `limit` (number): Max results, 1-50 (default: 10)
 - `after` (string, optional): Only show conversations after YYYY-MM-DD
 - `before` (string, optional): Only show conversations before YYYY-MM-DD
+- `project` (string, optional): Only this project (exact match). Includes the project's subagent runs unless `include_sidechains` is `false`
 - `include_sidechains` (boolean): Include subagent/workflow (sidechain) conversations, de-ranked below main-thread matches (default: `true`; set `false` to search only the main thread)
 - `response_format` ('markdown' | 'json'): Output format (default: 'markdown')
 

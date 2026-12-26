@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.6.0-martinciu.6] - 2026-12-26 (fork: martinciu/episodic-memory)
+
+A project filter now finds the work of subagents, and filtered searches no longer miss matches. Your index needs no repair or re-embedding after the upgrade.
+
+### Fixed
+- **Subagent runs belong to their project.** A project filter finds them, and results name the real project instead of `subagents` or `wf_…`. On one machine this concerned 3,725 rows. Existing rows are corrected the first time the database is opened, in under a second, with no repair or re-embedding (#39).
+- **`index prune --project` and `--excluded` no longer leave the text of subagent runs behind.** `--excluded` removes what is already indexed for the names on the exclude list, matched by project or folder name, so `subagents` in `exclude.txt` covers workflow runs too (#39).
+- **Searches with a filter (project, dates, session, branch, main thread only) find all matches.** Before, the filter was applied to the 30 nearest rows of the whole index: in a test, 66 of 200 project searches with queries close to that project returned fewer than 10 semantic matches, now none. Such a search now fills up to the limit, weaker matches included. Filtered searches take a little longer: on 38,000 test rows, about 0.07 s with a filter that matches 1% of them and 0.15–0.25 s with one that covers most of them, against 0.04 s without a filter (#39).
+- **`stats` counts subagent transcripts under their real project,** so its project list changes (#39).
+
 ## [1.6.0-martinciu.5] - 2026-12-26 (fork: martinciu/episodic-memory)
 
 You can now clear automated prompts out of your search results and keep them out. Your index needs no repair or re-embedding after the upgrade.

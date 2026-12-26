@@ -35,11 +35,14 @@ export declare function pruneProjects(db: Database.Database, projects: string[],
  * folder with a listed name, at any depth, which is what sync skips, and rows of a project
  * with a listed name, which may come from a session's working directory and not a folder.
  *
- * Sync and the indexing commands only stop new rows appearing. Everything already indexed
- * stays in place and searchable, until `index --repair` removes it as orphaned. In
- * practice users only reach for the exclude list *after* something has flooded the index,
- * which is exactly the point at which it can no longer help — so there needs to be a way
- * to remove what is already there.
+ * For a folder name, sync and the indexing commands only stop new rows appearing.
+ * Everything already indexed stays in place and searchable, until `index --repair` removes
+ * it as orphaned. In practice users only reach for the exclude list *after* something has
+ * flooded the index, which is exactly the point at which it can no longer help — so there
+ * needs to be a way to remove what is already there.
+ *
+ * Sync, indexing and repair go by folder names only. A row matched by its project name
+ * alone isn't kept out by them: removed here, it can be indexed again.
  */
 export declare function pruneExcluded(db: Database.Database, excluded: string[], options?: PruneOptions): PruneResult;
 /**

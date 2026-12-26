@@ -177,12 +177,13 @@ describe('search metadata filters', () => {
     expect(projects.has('project-b')).toBe(true);
   });
 
-  // #126 (via #128): date-filtered vector search used to return empty because vec0
-  // ran KNN before the WHERE while k stayed at `limit`; #128 over-fetches (k = limit*3)
-  // and applies after/before in the WHERE. This guards that after/before are honored in
-  // vector mode; boundary and dates are derived from the fixture so it is timezone-robust.
-  // (The exact large-index starvation #126 described needs a >limit fixture; #128's k=limit*3
-  // is the fix.) Regression test contributed by @arimu1 (#133). --after/--before take YYYY-MM-DD.
+  // #126: date-filtered vector search used to return empty, because vec0 picked the
+  // nearest rows before the dates were applied. Filters now apply before the nearest rows
+  // are picked (k = limit * 3 only serves the sidechain de-rank), and the starvation case
+  // is tested in test/search-filter-first.test.ts. This guards that after/before are
+  // honored in vector mode; boundary and dates are derived from the fixture so it is
+  // timezone-robust. Regression test contributed by @arimu1 (#133).
+  // --after/--before take YYYY-MM-DD.
   it('honors after/before date filters in vector search mode (#126)', async () => {
     const all = await searchConversations('authentication', { mode: 'vector', limit: 10 });
     expect(all.length).toBe(3);

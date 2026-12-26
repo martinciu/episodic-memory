@@ -59,7 +59,10 @@ COMMANDS:
   --rebuild      Delete DB and re-index everything (requires confirmation)
   --prune        Remove already-indexed projects (--excluded | --project <name>), or
                  prompts that start with a text (--match "<text>") [--dry-run].
-                 If any match, --match also keeps such prompts out from now on
+                 --excluded removes what is indexed for the names on the exclude
+                 list, matched by project or folder name (subagents covers workflow
+                 runs too). --project <name> removes one project with its subagent
+                 runs. If any match, --match also keeps such prompts out from now on
   --vacuum       Shrink the database file (reclaim freed pages)
 
 OPTIONS (put them after the command):
