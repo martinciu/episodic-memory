@@ -28,6 +28,19 @@ function runScript(command, args) {
   });
 }
 
+/** The first argument that an index run without a command doesn't take, if any. */
+function findUnknownArg(args) {
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === '--no-summaries') continue;
+    if (args[i] === '--concurrency' || args[i] === '-c') {
+      if (/^\d+$/.test(args[i + 1] ?? '')) i++;
+      continue;
+    }
+    return args[i];
+  }
+  return undefined;
+}
+
 function askConfirmation(question) {
   return new Promise((resolve) => {
     const rl = createInterface({
@@ -65,6 +78,9 @@ COMMANDS:
                  runs too). --project <name> removes one project with its subagent
                  runs. If any match, --match also keeps such prompts out from now on
   --vacuum       Shrink the database file (reclaim freed pages)
+  --reclone      Make archived transcripts share disk space with their originals
+                 (macOS, APFS only) [--dry-run]. Replaces only files that are
+                 identical to their original; safe to interrupt and run again
 
 OPTIONS (put them after the command):
   --concurrency N    Parallel summarization (1-16, default: 1)
@@ -105,6 +121,9 @@ EXAMPLES:
 
   # Reclaim disk space after pruning
   index-conversations --vacuum
+
+  # See how many archived files could share disk space with their originals (replaces nothing)
+  index-conversations --reclone --dry-run
 
 WORKFLOW:
   1. Initial setup: index-conversations --cleanup
@@ -169,9 +188,22 @@ async function main() {
         await runScript('vacuum', args);
         break;
 
-      default:
+      case 'reclone':
+      case '--reclone':
+        await runScript('reclone', args);
+        break;
+
+      default: {
+        // A mistyped or misplaced command must not start a full index run, which can pay for summaries.
+        const unknown = findUnknownArg([command, ...args]);
+        if (unknown !== undefined) {
+          console.error(`Unknown or misplaced argument: ${unknown}`);
+          console.error('The command comes first, then its options. --help lists them.');
+          process.exit(1);
+        }
         await runScript('index-all', [command, ...args]);
         break;
+      }
     }
   } catch (error) {
     console.error(`Error: ${error.message}`);

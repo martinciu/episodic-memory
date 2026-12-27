@@ -6,6 +6,7 @@ import { getExcludedProjects, findJsonlFiles, projectFromArchivePath, statIfExis
 import { loadExcludedPrompts } from './prompt-rules.js';
 import { formatErrorSentinel, isSubagentTranscript, shouldQueueForSummary } from './summary-sentinel.js';
 import { getMaxMessageBytes } from './message-size.js';
+import { cloneOrCopyFile } from './clone-file.js';
 
 const EXCLUSION_MARKERS = [
   '<INSTRUCTIONS-TO-EPISODIC-MEMORY>DO NOT INDEX THIS CHAT</INSTRUCTIONS-TO-EPISODIC-MEMORY>',
@@ -142,9 +143,12 @@ function copyIfNewer(src: string, dest: string): boolean {
     fs.mkdirSync(destDir, { recursive: true });
   }
 
+  // Read before the copy. Lines that a live session appends meanwhile can be missing from the
+  // copy, and with their later mtime on it the next sync would take it for current.
+  const srcStat = fs.statSync(src);
+
   // Check if destination exists and is up-to-date
   if (fs.existsSync(dest)) {
-    const srcStat = fs.statSync(src);
     const destStat = fs.statSync(dest);
     if (destStat.mtimeMs >= srcStat.mtimeMs) {
       return false; // Dest is current, skip
@@ -152,11 +156,11 @@ function copyIfNewer(src: string, dest: string): boolean {
   }
 
   // Atomic copy: temp file + rename. On Windows the rename throws (EPERM/EBUSY) while
-  // another process has the destination open; retry, then fall back to a direct copy,
+  // another process has the destination open; retry, then fall back to a direct, full copy,
   // and always remove the temp file so a failure never leaves a full copy behind.
   const tempDest = dest + '.tmp.' + process.pid;
   try {
-    fs.copyFileSync(src, tempDest);
+    cloneOrCopyFile(src, tempDest);
     for (let attempt = 0; ; attempt++) {
       try {
         fs.renameSync(tempDest, dest); // Atomic on same filesystem
@@ -178,7 +182,6 @@ function copyIfNewer(src: string, dest: string): boolean {
   // millisecond — utimes can't always represent the source's sub-millisecond
   // precision, and a dest mtime even fractionally older would defeat the
   // skip-if-current check above on every subsequent sync.
-  const srcStat = fs.statSync(src);
   fs.utimesSync(dest, srcStat.atimeMs / 1000, Math.ceil(srcStat.mtimeMs) / 1000);
   return true;
 }

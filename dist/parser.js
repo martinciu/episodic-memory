@@ -1019,7 +1019,7 @@ async function parseCursorConversation(filePath, projectName, archivePath) {
     const exchanges = [];
     const rl = readLines(filePath);
     // Live Cursor transcripts carry no per-message timestamps; fall back to the
-    // file mtime (preserved from the source by sync's copyIfNewer). Legacy
+    // file mtime (preserved from the source by sync's copyIfNewer and by clones). Legacy
     // exports from import-cursor-history embed real per-message timestamps.
     let fallbackTimestamp;
     try {

@@ -87,7 +87,7 @@ describe.skipIf(!chmodBlocksReads)('indexing survives unreadable transcripts (#1
     const projectDir = join(projectsDir, '-Users-real-project');
     mkdirSync(projectDir, { recursive: true });
 
-    // Unreadable transcript — copyFileSync throws EACCES inside the #132 try/catch.
+    // Unreadable transcript — copying throws EACCES inside the #132 try/catch.
     const badId = '00000000-0000-0000-0000-000000000000';
     const badPath = join(projectDir, `${badId}.jsonl`);
     writeFileSync(badPath, makeExchangeLines(1, badId), 'utf-8');

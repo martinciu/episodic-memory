@@ -116,6 +116,16 @@ If you change anything in the embedding pipeline (model, dtype, prefix, pooling,
 
 The index is derived data. Damage to it must never stop writes to `exchanges`: an index that can't be used loses its triggers, and the next open builds a new one.
 
+### Cloning into the archive
+
+Transcripts are copied into the archive with `cloneOrCopyFile()`; the one exception is the fallback after a failed rename in `copyIfNewer()`, which is a plain copy on purpose. On macOS that is `/bin/cp -c`, and **`cp -c` exits 0 even when it made a full copy**, for example on a volume that can't clone or from one volume to another. Never report that a file was cloned, or space freed, because `cp` succeeded. What proves a clone is its mtime: a clone keeps the one of its source, a full copy gets the current time. `canCloneIn()` uses that to test a folder before a run, but it answers only for that folder's volume: a project folder can be a link to another one, so `reclone.ts` checks each file too.
+
+`cp -c` also copies file flags, so the clone of a locked file is locked, and can't be renamed, refreshed or removed. `cloneOrCopyFile()` unlocks it.
+
+Before you replace an archived file with a copy that should have the same content, compare the clone with it, not the original: a live session can append to the original at any moment, and the archive may hold the only copy of a text. Then set the archived file's mtime on the clone, rounded up to a whole millisecond, and rename it into place, as `reclone.ts` does. For the same reason `copyIfNewer()` reads the original's mtime before the copy, not after it.
+
+CI runs on Ubuntu only, so the tests that make real clones run only on a Mac.
+
 ### `dist/` is committed
 
 Hand-edits to `dist/` get clobbered by `npm run build`. Always edit `src/`, then build, then commit both together. CI doesn't rebuild for you.
@@ -135,6 +145,8 @@ src/
   rank-fusion.ts         # reciprocal rank fusion of the two lists of `both`
   indexer.ts             # incremental index from sources to vec_exchanges
   sync.ts / sync-cli.ts  # source→archive copy + index, with reentrancy guard
+  clone-file.ts          # copy-on-write clone or plain copy; the check whether a folder's volume can clone
+  reclone.ts             # index --reclone: swaps full archive copies for clones of their originals
   summarizer.ts          # Claude Agent SDK calls; persistSession: false guard
   reconcile.ts           # swaps a transcript's rows for a fresh parse; embeds first, then one transaction
   verify.ts              # index --verify / --repair
