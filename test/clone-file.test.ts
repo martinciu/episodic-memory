@@ -1,7 +1,9 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import {
-  copyFileSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync,
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import fs, {
+  appendFileSync, chmodSync, copyFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync,
+  utimesSync, writeFileSync,
 } from 'fs';
+import { execFileSync } from 'child_process';
 import { join } from 'path';
 import { tmpdir } from 'os';
 import { canCloneIn, cloneOrCopyFile } from '../src/clone-file.js';
@@ -17,7 +19,11 @@ beforeEach(() => {
   src = join(dir, 'a.jsonl');
   dest = join(dir, 'b.jsonl');
 });
-afterEach(() => { rmSync(dir, { recursive: true, force: true }); });
+afterEach(() => {
+  vi.restoreAllMocks();
+  if (process.platform === 'darwin') execFileSync('/usr/bin/chflags', ['-R', 'nouchg,nouappnd', dir]);
+  rmSync(dir, { recursive: true, force: true });
+});
 
 // The first six tests come from obra/episodic-memory#225.
 describe('cloneOrCopyFile', () => {
@@ -50,6 +56,7 @@ describe('cloneOrCopyFile', () => {
       run: (file, args) => { calls.push([file, args]); },
     });
     expect(calls).toEqual([['/bin/cp', ['-c', src, dest]]]);
+    expect(existsSync(dest)).toBe(false); // and no plain copy on top
   });
 
   it('on darwin falls back to a plain copy when cp fails', () => {
@@ -64,6 +71,40 @@ describe('cloneOrCopyFile', () => {
     cloneOrCopyFile(src, dest, { platform, run: () => { ran = true; } });
     expect(ran).toBe(false);
     expect(readFileSync(dest, 'utf8')).toBe('plain');
+  });
+
+  it('off macOS asks for a clone where the filesystem has them', () => {
+    writeFileSync(src, 'plain');
+    const copy = vi.spyOn(fs, 'copyFileSync');
+    cloneOrCopyFile(src, dest, { platform: 'linux' });
+    expect(copy).toHaveBeenCalledWith(src, dest, fs.constants.COPYFILE_FICLONE);
+  });
+
+  it('on darwin unlocks a copy that is locked', () => {
+    const calls: Array<[string, string[]]> = [];
+    vi.spyOn(fs, 'accessSync').mockImplementation(() => { throw Object.assign(new Error('locked'), { code: 'EPERM' }); });
+    cloneOrCopyFile(src, dest, { platform: 'darwin', run: (file, args) => { calls.push([file, args]); } });
+    expect(calls).toEqual([
+      ['/bin/cp', ['-c', src, dest]],
+      ['/usr/bin/chflags', ['nouchg,nouappnd', dest]],
+    ]);
+  });
+
+  // `cp -c` keeps the flags of the source, a plain copy doesn't.
+  it.runIf(process.platform === 'darwin').each(['uchg', 'uappnd'])('the copy of a file locked with %s can be written to', flag => {
+    writeFileSync(src, 'one\n');
+    execFileSync('/usr/bin/chflags', [flag, src]);
+    cloneOrCopyFile(src, dest);
+    appendFileSync(dest, 'two\n');
+    rmSync(dest);
+    expect(() => rmSync(src)).toThrow(/EPERM|not permitted/i); // the source stays locked
+  });
+
+  it.runIf(process.platform === 'darwin')('a read-only file stays read-only', () => {
+    writeFileSync(src, 'x');
+    chmodSync(src, 0o444);
+    cloneOrCopyFile(src, dest);
+    expect(statSync(dest).mode & 0o777).toBe(0o444);
   });
 
   // A clone keeps the source's mtime, a full copy gets the current time.
@@ -83,12 +124,13 @@ describe('canCloneIn', () => {
   });
 
   it('is true when the copy kept the mtime of the probe', () => {
-    const run = (_file: string, args: string[]) => {
+    const run = vi.fn((_file: string, args: string[]) => {
       copyFileSync(args[1], args[2]);
       const { atime, mtime } = statSync(args[1]);
       utimesSync(args[2], atime, mtime);
-    };
+    });
     expect(canCloneIn(dir, { platform: 'darwin', run })).toBe(true);
+    expect(run.mock.calls).toEqual([['/bin/cp', ['-c', expect.any(String), expect.any(String)]]]);
     expect(readdirSync(dir)).toEqual([]);
   });
 

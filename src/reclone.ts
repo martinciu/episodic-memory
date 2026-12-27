@@ -6,18 +6,20 @@ import { findJsonlFiles, statIfExists } from './paths.js';
 export interface RecloneResult {
   /** Files that now share disk space with their original; with dryRun, how many would. */
   recloned: number;
-  /** Their total size. Files that were clones already count too: they can't be told apart. */
+  /** Their total size. Files that were clones already count too: Node can't tell them apart. */
   recloneBytes: number;
+  /** No original found, or the archived file is the original itself (a linked folder, a hard link). */
   noOriginal: number;
-  /** Size or content differs from every original found. */
+  /** Size or content differs from every original on the archive's volume. */
   different: number;
   otherVolume: number;
+  /** Files that failed, and project folders that couldn't be read. All were left as they were. */
   errors: Array<{ file: string; error: string }>;
 }
 
 export interface RecloneOptions {
   dryRun?: boolean;
-  /** For tests. Defaults to cloneOrCopyFile. */
+  /** For tests. Has to keep the mtime, as a clone does. Defaults to cloneOrCopyFile. */
   clone?: (src: string, dest: string) => void;
   /** Called after each file with the number of files handled so far. */
   onProgress?: (done: number) => void;
@@ -58,23 +60,33 @@ function haveSameContent(pathA: string, pathB: string): boolean {
   }
 }
 
+interface Original {
+  file: string;
+  stat: fs.Stats;
+}
+
 /**
  * Replace an archived file with a clone of `original` if the two have the same content.
- * Returns whether it did.
+ * Returns whether it did. Throws if it got a full copy instead of a clone.
  *
  * It compares the clone, not the original: a live session can append to the original at any
  * moment, while the clone is a fixed snapshot, and it's the clone that ends up in the archive.
  */
 function replaceWithClone(
-  original: string,
+  original: Original,
   archived: string,
   archivedStat: fs.Stats,
   clone: (src: string, dest: string) => void
 ): boolean {
   const temp = `${archived}.tmp.${process.pid}`;
   try {
-    clone(original, temp);
+    clone(original.file, temp);
     if (!haveSameContent(temp, archived)) return false;
+    // A clone keeps the mtime of its source. `cp` can fail for one file, or a linked project
+    // folder can be on a volume that can't clone, and then this is a full copy.
+    if (fs.statSync(temp).mtimeMs !== original.stat.mtimeMs) {
+      throw new Error('could not be cloned, only copied in full');
+    }
     // Before the rename, so that the archive never shows the original's mtime. Rounded up like
     // in sync's copyIfNewer(): a rounded-down mtime could be older than the original's, and
     // sync would copy the file again.
@@ -85,6 +97,8 @@ function replaceWithClone(
     fs.rmSync(temp, { force: true });
   }
 }
+
+const errorMessage = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 type Outcome = 'recloned' | 'noOriginal' | 'different' | 'otherVolume';
 
@@ -97,18 +111,18 @@ function recloneFile(
 ): Outcome {
   const originals = candidates
     .map(file => ({ file, stat: statIfExists(file) }))
-    .filter((candidate): candidate is { file: string; stat: fs.Stats } => candidate.stat?.isFile() ?? false)
-    // An archive folder can be a link to the folder with the originals. Replacing the
-    // "archived" file would then replace the original.
-    .filter(({ stat }) => stat.dev !== archivedStat.dev || stat.ino !== archivedStat.ino);
-  if (originals.length === 0) return 'noOriginal';
+    .filter((candidate): candidate is Original => candidate.stat?.isFile() ?? false);
+  // An archive folder can be a link to the folder with the originals. Replacing the "archived"
+  // file would then replace the original, whatever the other source folders hold.
+  const isOriginalItself = originals.some(({ stat }) => stat.dev === archivedStat.dev && stat.ino === archivedStat.ino);
+  if (originals.length === 0 || isOriginalItself) return 'noOriginal';
 
   const sameVolume = originals.filter(({ stat }) => stat.dev === archivedStat.dev);
   if (sameVolume.length === 0) return 'otherVolume';
 
   const sameSize = sameVolume.filter(({ stat }) => stat.size === archivedStat.size);
-  const replaced = sameSize.some(({ file }) =>
-    dryRun ? haveSameContent(file, archived) : replaceWithClone(file, archived, archivedStat, clone)
+  const replaced = sameSize.some(original =>
+    dryRun ? haveSameContent(original.file, archived) : replaceWithClone(original, archived, archivedStat, clone)
   );
   return replaced ? 'recloned' : 'different';
 }
@@ -120,8 +134,9 @@ function recloneFile(
  * about disk space and not about indexing. Never writes to an original, a summary or the
  * database.
  *
- * Doesn't check whether the volume can clone. The caller has to, with canCloneIn(): on one
- * that can't, this would replace full copies with full copies.
+ * Doesn't check first whether the archive's volume can clone. The caller has to, with
+ * canCloneIn(): on one that can't, this would copy every file in full only to report it as
+ * failed.
  */
 export async function recloneArchive(
   archiveDir: string,
@@ -135,9 +150,17 @@ export async function recloneArchive(
 
   for (const project of fs.readdirSync(archiveDir)) {
     const projectPath = path.join(archiveDir, project);
-    if (!statIfExists(projectPath)?.isDirectory()) continue;
+    let files: string[];
+    try {
+      if (!statIfExists(projectPath)?.isDirectory()) continue;
+      fs.readdirSync(projectPath); // findJsonlFiles() finds nothing in a folder it can't read
+      files = findJsonlFiles(projectPath);
+    } catch (error) {
+      result.errors.push({ file: projectPath, error: errorMessage(error) });
+      continue;
+    }
 
-    for (const file of findJsonlFiles(projectPath)) {
+    for (const file of files) {
       const archived = path.join(projectPath, file);
       try {
         const archivedStat = fs.statSync(archived);
@@ -146,7 +169,7 @@ export async function recloneArchive(
         result[outcome]++;
         if (outcome === 'recloned') result.recloneBytes += archivedStat.size;
       } catch (error) {
-        result.errors.push({ file: archived, error: error instanceof Error ? error.message : String(error) });
+        result.errors.push({ file: archived, error: errorMessage(error) });
       }
       onProgress?.(++done);
 

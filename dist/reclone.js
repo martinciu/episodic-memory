@@ -41,7 +41,7 @@ function haveSameContent(pathA, pathB) {
 }
 /**
  * Replace an archived file with a clone of `original` if the two have the same content.
- * Returns whether it did.
+ * Returns whether it did. Throws if it got a full copy instead of a clone.
  *
  * It compares the clone, not the original: a live session can append to the original at any
  * moment, while the clone is a fixed snapshot, and it's the clone that ends up in the archive.
@@ -49,9 +49,14 @@ function haveSameContent(pathA, pathB) {
 function replaceWithClone(original, archived, archivedStat, clone) {
     const temp = `${archived}.tmp.${process.pid}`;
     try {
-        clone(original, temp);
+        clone(original.file, temp);
         if (!haveSameContent(temp, archived))
             return false;
+        // A clone keeps the mtime of its source. `cp` can fail for one file, or a linked project
+        // folder can be on a volume that can't clone, and then this is a full copy.
+        if (fs.statSync(temp).mtimeMs !== original.stat.mtimeMs) {
+            throw new Error('could not be cloned, only copied in full');
+        }
         // Before the rename, so that the archive never shows the original's mtime. Rounded up like
         // in sync's copyIfNewer(): a rounded-down mtime could be older than the original's, and
         // sync would copy the file again.
@@ -63,20 +68,21 @@ function replaceWithClone(original, archived, archivedStat, clone) {
         fs.rmSync(temp, { force: true });
     }
 }
+const errorMessage = (error) => (error instanceof Error ? error.message : String(error));
 function recloneFile(archived, archivedStat, candidates, dryRun, clone) {
     const originals = candidates
         .map(file => ({ file, stat: statIfExists(file) }))
-        .filter((candidate) => candidate.stat?.isFile() ?? false)
-        // An archive folder can be a link to the folder with the originals. Replacing the
-        // "archived" file would then replace the original.
-        .filter(({ stat }) => stat.dev !== archivedStat.dev || stat.ino !== archivedStat.ino);
-    if (originals.length === 0)
+        .filter((candidate) => candidate.stat?.isFile() ?? false);
+    // An archive folder can be a link to the folder with the originals. Replacing the "archived"
+    // file would then replace the original, whatever the other source folders hold.
+    const isOriginalItself = originals.some(({ stat }) => stat.dev === archivedStat.dev && stat.ino === archivedStat.ino);
+    if (originals.length === 0 || isOriginalItself)
         return 'noOriginal';
     const sameVolume = originals.filter(({ stat }) => stat.dev === archivedStat.dev);
     if (sameVolume.length === 0)
         return 'otherVolume';
     const sameSize = sameVolume.filter(({ stat }) => stat.size === archivedStat.size);
-    const replaced = sameSize.some(({ file }) => dryRun ? haveSameContent(file, archived) : replaceWithClone(file, archived, archivedStat, clone));
+    const replaced = sameSize.some(original => dryRun ? haveSameContent(original.file, archived) : replaceWithClone(original, archived, archivedStat, clone));
     return replaced ? 'recloned' : 'different';
 }
 /**
@@ -86,8 +92,9 @@ function recloneFile(archived, archivedStat, candidates, dryRun, clone) {
  * about disk space and not about indexing. Never writes to an original, a summary or the
  * database.
  *
- * Doesn't check whether the volume can clone. The caller has to, with canCloneIn(): on one
- * that can't, this would replace full copies with full copies.
+ * Doesn't check first whether the archive's volume can clone. The caller has to, with
+ * canCloneIn(): on one that can't, this would copy every file in full only to report it as
+ * failed.
  */
 export async function recloneArchive(archiveDir, sourceDirs, { dryRun = false, clone = cloneOrCopyFile, onProgress } = {}) {
     const result = {
@@ -96,9 +103,18 @@ export async function recloneArchive(archiveDir, sourceDirs, { dryRun = false, c
     let done = 0;
     for (const project of fs.readdirSync(archiveDir)) {
         const projectPath = path.join(archiveDir, project);
-        if (!statIfExists(projectPath)?.isDirectory())
+        let files;
+        try {
+            if (!statIfExists(projectPath)?.isDirectory())
+                continue;
+            fs.readdirSync(projectPath); // findJsonlFiles() finds nothing in a folder it can't read
+            files = findJsonlFiles(projectPath);
+        }
+        catch (error) {
+            result.errors.push({ file: projectPath, error: errorMessage(error) });
             continue;
-        for (const file of findJsonlFiles(projectPath)) {
+        }
+        for (const file of files) {
             const archived = path.join(projectPath, file);
             try {
                 const archivedStat = fs.statSync(archived);
@@ -109,7 +125,7 @@ export async function recloneArchive(archiveDir, sourceDirs, { dryRun = false, c
                     result.recloneBytes += archivedStat.size;
             }
             catch (error) {
-                result.errors.push({ file: archived, error: error instanceof Error ? error.message : String(error) });
+                result.errors.push({ file: archived, error: errorMessage(error) });
             }
             onProgress?.(++done);
             // The work above is synchronous, and the CLI's signal handlers run only when the event
