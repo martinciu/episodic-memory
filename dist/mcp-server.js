@@ -24873,11 +24873,14 @@ function buildTextQuery(query, wordBeginnings = MATCH_WORD_BEGINNINGS) {
       alternatives.add(`${quoted(characters.slice(0, Math.max(4, characters.length - 2)).join(""))}*`);
     }
   }
-  const compounds = new Set(text.split(/[\s\0]+/).filter((word) => {
+  let budget = MAX_QUERY_TERMS;
+  for (const word of new Set(text.split(/[\s\0]+/))) {
     const inWord = word.match(TERM) ?? [];
-    return inWord.length > 1 && inWord.every((term) => terms.has(term));
-  }));
-  for (const compound of [...compounds].slice(0, MAX_QUERY_TERMS)) alternatives.add(quoted(compound));
+    if (inWord.length > 1 && inWord.length <= budget && inWord.every((term) => terms.has(term))) {
+      alternatives.add(quoted(word));
+      budget -= inWord.length;
+    }
+  }
   return [...alternatives].join(" OR ");
 }
 var removeEntry = (id) => `

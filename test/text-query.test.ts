@@ -65,10 +65,29 @@ describe('buildTextQuery', () => {
     expect(buildTextQuery(path, false)!.split(' OR ')).toHaveLength(64);
   });
 
-  it('adds at most 64 compound names', () => {
+  it('gives the compound names 64 parts between them', () => {
     const words = Array.from({ length: 20 }, (_, i) => `w${i}`);
     const pairs = words.flatMap(first => words.map(second => `${first}-${second}`));
 
-    expect(buildTextQuery(pairs.join(' '), false)!.split(' OR ')).toHaveLength(words.length + 64);
+    // 32 pairs use them up.
+    expect(buildTextQuery(pairs.join(' '), false)!.split(' OR ')).toHaveLength(words.length + 32);
+  });
+
+  it('makes a compound name of 64 parts, not of 65', () => {
+    const word = (parts: number) => Array(parts).fill('a').join('-');
+
+    expect(buildTextQuery(word(64), false)).toBe(`"a" OR "${word(64)}"`);
+    expect(buildTextQuery(word(65), false)).toBe('"a"');
+  });
+
+  it('makes no compound name of one long word of repeated parts', () => {
+    expect(buildTextQuery(Array(5000).fill('0,1').join(','), false)).toBe('"0" OR "1"');
+  });
+
+  it('skips a compound name that doesn\'t fit what is left, not the shorter ones after it', () => {
+    const long = Array(60).fill('a').join('-');
+
+    expect(buildTextQuery(`${long} b-b-b-b-b c-d`, false))
+      .toBe(`"a" OR "b" OR "c" OR "d" OR "${long}" OR "c-d"`);
   });
 });

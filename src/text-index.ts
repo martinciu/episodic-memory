@@ -22,7 +22,8 @@ export const MATCH_WORD_BEGINNINGS = true;
 // The runs unicode61 keeps together: letters, digits and private-use characters.
 const TERM = /[\p{L}\p{N}\p{Co}]+/gu;
 
-// A pasted paragraph as the query would otherwise take seconds. Bounds the compound names too.
+// A pasted paragraph as the query would otherwise take seconds. The compound names of a query
+// may hold this many terms between them, too.
 const MAX_QUERY_TERMS = 64;
 
 const quoted = (text: string) => `"${text.replaceAll('"', '""')}"`;
@@ -49,11 +50,16 @@ export function buildTextQuery(query: string, wordBeginnings: boolean = MATCH_WO
 
   // A compound name (better-sqlite3, charm.land, a path) also as it stands, so that it ranks
   // above rows that only have its terms. A NUL would end the expression early.
-  const compounds = new Set(text.split(/[\s\0]+/).filter(word => {
+  // A phrase costs by its length, and a pasted word without spaces can hold thousands of terms,
+  // so one that doesn't fit what is left of the budget is left out.
+  let budget = MAX_QUERY_TERMS;
+  for (const word of new Set(text.split(/[\s\0]+/))) {
     const inWord = word.match(TERM) ?? [];
-    return inWord.length > 1 && inWord.every(term => terms.has(term));
-  }));
-  for (const compound of [...compounds].slice(0, MAX_QUERY_TERMS)) alternatives.add(quoted(compound));
+    if (inWord.length > 1 && inWord.length <= budget && inWord.every(term => terms.has(term))) {
+      alternatives.add(quoted(word));
+      budget -= inWord.length;
+    }
+  }
 
   return [...alternatives].join(' OR ');
 }
