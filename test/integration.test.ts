@@ -135,7 +135,7 @@ describe('Integration Tests', () => {
       await indexTestFiles([getFixturePath('long-conversation.jsonl')]);
     });
 
-    it('should find exact text matches', async () => {
+    it('should find matches by words', async () => {
       const results = await searchConversations('Docker', {
         limit: 10,
         mode: 'text'

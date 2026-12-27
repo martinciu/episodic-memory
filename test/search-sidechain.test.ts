@@ -113,7 +113,7 @@ describe('search sidechain visibility', () => {
     expect(results.some(r => r.exchange.isSidechain)).toBe(true);
   });
 
-  it('AC-1 (text): finds subagent work via exact text search', async () => {
+  it('AC-1 (text): finds subagent work via text search', async () => {
     await seed('proj', {
       'sub.jsonl': makeExchangeLines({
         seq: 1, sessionId: 's-sub', isSidechain: true, topic: 'idempotent migration rollback strategy',
@@ -164,7 +164,7 @@ describe('search sidechain visibility', () => {
     expect(results[1].exchange.isSidechain).toBe(true);
   });
 
-  it('de-ranks sidechains below main-thread rows (text)', async () => {
+  it('de-ranks sidechains below equally relevant main-thread rows (text)', async () => {
     const body = { topic: 'connection pool exhaustion under load' };
     await seed('proj', {
       'main.jsonl': makeExchangeLines({ seq: 1, sessionId: 's-main', isSidechain: false, ...body }),

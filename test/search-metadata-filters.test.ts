@@ -179,10 +179,11 @@ describe('search metadata filters', () => {
 
   // #126: date-filtered vector search used to return empty, because vec0 picked the
   // nearest rows before the dates were applied. Filters now apply before the nearest rows
-  // are picked (k = limit * 3 only serves the sidechain de-rank), and the starvation case
-  // is tested in test/search-filter-first.test.ts. This guards that after/before are
-  // honored in vector mode; boundary and dates are derived from the fixture so it is
-  // timezone-robust. Regression test contributed by @arimu1 (#133).
+  // are picked (k = limit * 3 is for the sidechain de-rank; in `both` mode those rows also
+  // feed the rank fusion), and the starvation case is tested in
+  // test/search-filter-first.test.ts. This guards that after/before are honored in vector
+  // mode; boundary and dates are derived from the fixture so it is timezone-robust.
+  // Regression test contributed by @arimu1 (#133).
   // --after/--before take YYYY-MM-DD.
   it('honors after/before date filters in vector search mode (#126)', async () => {
     const all = await searchConversations('authentication', { mode: 'vector', limit: 10 });

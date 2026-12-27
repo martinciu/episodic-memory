@@ -2,7 +2,7 @@
 
 > **Fork status**
 > This is a maintained fork of [obra/episodic-memory](https://github.com/obra/episodic-memory), tracking upstream (currently synced with its main branch at a432bcb, 14 commits after v1.6.0).
-> Differs from upstream: multilingual `Xenova/bge-m3` embeddings (1024 dimensions, CLS pooling) in place of the upstream English-only model; oversized messages are truncated rather than skipped at index time; `index prune` / `index vacuum`; honest similarity scores for text-only hits.
+> Differs from upstream: multilingual `Xenova/bge-m3` embeddings (1024 dimensions, CLS pooling) in place of the upstream English-only model; oversized messages are truncated rather than skipped at index time; `index prune` / `index vacuum`; honest similarity scores for text-only hits; word search ranked by relevance and merged with search by meaning.
 > Install from `episodic-memory@martinciu-forks` — not upstream's marketplace.
 
 Semantic search for Claude Code, Codex, Cursor, opencode, and Oh My Pi (OMP) conversations. Remember past discussions, decisions, and patterns.
@@ -385,7 +385,7 @@ Manual indexing tools for bulk operations and maintenance. See `episodic-memory 
 
 Common operations:
 - `--cleanup` - Index all unprocessed conversations
-- `--verify` - Check index health without repairing anything. Besides missing summaries and orphaned, outdated or corrupted files, it reports conversations that are out of step with the archive or missing from the index. Exits 1 when there is something to repair or a file is corrupted. If a sync is running, it prints `sync already running` and exits 0 without a report.
+- `--verify` - Check index health. It repairs nothing it reports. Like any command that opens the index, it does build the word index when that is missing or damaged. Besides missing summaries and orphaned, outdated or corrupted files, it reports conversations that are out of step with the archive or missing from the index. Exits 1 when there is something to repair or a file is corrupted. If a sync is running, it prints `sync already running` and exits 0 without a report.
 - `--repair` - Fix what `--verify` reports, except corrupted files, which it only lists. It replaces only the rows that changed, so it can be interrupted and run again: conversations it has finished stay repaired, and the next run does the rest.
 - `--no-summaries` - Works with both `--verify` and `--repair`: missing summaries aren't reported and no Claude calls are made. Put it after the command, as in `episodic-memory index --repair --no-summaries`.
 - `--prune` - Remove what is already indexed; the transcript files stay. Add `--dry-run` to see the counts first.
@@ -460,7 +460,7 @@ The marker can appear in any message (user or assistant) and excludes the entire
 Scripts that call Claude, such as automated reviews, can fill the index with near-identical prompts that crowd real conversations out of search results. Remove them by how they begin:
 
 ```bash
-# See what would go: number of prompts, conversations and projects (no writes)
+# See what would go: number of prompts, conversations and projects (deletes nothing)
 episodic-memory index prune --match "Review this change for security" --dry-run
 
 # Remove them, and keep prompts that start this way out from now on
@@ -521,13 +521,15 @@ Search indexed conversations by meaning, by words, or both.
 - `text` finds exchanges that have some of the words, in your message or the reply, best matches first: more and rarer words count for more. A result doesn't prove that all the words are there.
 - `vector` searches by meaning only.
 
+If the word index can't be used, `both` searches by meaning only and says so (a line starting with `Note:`, or a `warning` field in JSON), `text` returns an error that gives the reason, and the next search tries to build the index again.
+
 **How words match** (in `text`, and in the word half of `both`):
 
-- Case and diacritics don't matter: `lodz` finds `Łódź`. Letters like `ø`, `đ` and `ß` must be typed as written.
-- Punctuation separates words. An exact name such as `better-sqlite3` also counts as a whole, so text that has it as written usually ranks first.
+- Case doesn't matter. Diacritics don't matter in Latin letters: `lodz` finds `Łódź`. Letters like `ø`, `đ` and `ß` must be typed as written. So must Greek and Cyrillic letters: `елка` doesn't find `Ёлка`, and `Αθηνα` doesn't find `Αθήνα`.
+- Punctuation separates words. An exact name such as `better-sqlite3` also counts as a whole, so text that has its parts side by side usually ranks first. What separates them doesn't matter: `better sqlite3` counts as much as `better-sqlite3`. Quotes don't search for a phrase.
 - A word of 5 or more characters without a digit also finds words that begin like it: its last two characters may differ, and at least four must be the same. `cache` also finds `caching`. The exact word counts for more.
 - Other words find only themselves: `log` doesn't find `logging`, and a short git SHA doesn't find the full one.
-- A word isn't found in the middle of a longer one: `query` doesn't find `useQuery`.
+- A word isn't found in the middle of a longer one: `query` doesn't find `useQuery`. In languages written without spaces, such as Chinese and Japanese, a whole run of characters counts as one word, so `検索` doesn't find `データベース検索が遅い`. Use `both` or `vector` there.
 - Only the first 64 different words of a query count.
 
 **Sidechain conversations:** Work that happens inside subagents or `Workflow`

@@ -4,7 +4,7 @@ The episodic-memory plugin exposes two MCP tools for searching and displaying pa
 
 ## search
 
-Search your episodic memory of past Claude Code, Codex, and opencode conversations using semantic or text search.
+Search your episodic memory of past Claude Code, Codex, and opencode conversations by meaning, by words, or both.
 
 **Tool name:** `mcp__plugin_episodic-memory_episodic-memory__search`
 
@@ -26,12 +26,14 @@ Search your episodic memory of past Claude Code, Codex, and opencode conversatio
 ### Search Modes
 
 - **`vector`** - By meaning: semantic similarity search using embeddings
-- **`text`** - By words: exchanges that have some of the words, best matches first, ignoring case and diacritics. A result doesn't prove that all the words are there
+- **`text`** - By words: exchanges that have some of the words, best matches first, ignoring case and Latin diacritics. A result doesn't prove that all the words are there
 - **`both`** - Meaning and words together, merged by rank (default, recommended). Returns at most `limit` results. The percentage covers meaning only, so percentages aren't in descending order, and results found only by words have none
+
+If the word index can't be used, `both` searches by meaning only and says so (a line starting with `Note:` above the markdown list, a `warning` field in JSON), `text` returns an error that gives the reason, and the next search tries to build the index again.
 
 How words match, in `text` and in the word half of `both`:
 
-- An exact name such as `better-sqlite3` also counts as a whole, so text that has it as written usually ranks first
+- An exact name such as `better-sqlite3` also counts as a whole, so text that has its parts side by side usually ranks first
 - A word of 5 or more characters without a digit also finds words that begin like it (`cache` also finds `caching`)
 - Other words find only themselves: a short git SHA doesn't find the full one
 - A word isn't found in the middle of a longer one
@@ -140,7 +142,7 @@ Both tools return errors as text content with `isError: true`:
 
 ## Performance Notes
 
-- **Search** is fast (typically under 100 ms, up to about 0.25 s with a broad filter on a large index)
+- **Search** is fast, but a long query or a broad filter on a large index can take about half a second
 - **Read** can be slow for large conversations
   - Use `startLine`/`endLine` to paginate
   - Conversations can be 1000+ lines
