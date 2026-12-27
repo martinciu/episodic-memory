@@ -1,1 +1,1 @@
-export declare const VERSION = "1.6.0-martinciu.7";
+export declare const VERSION = "1.6.0-martinciu.8";

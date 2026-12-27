@@ -2,7 +2,11 @@
 import { verifyIndex, repairIndex, countRepairable, printCorrupted } from './verify.js';
 import { indexSession, indexUnprocessed, indexConversations } from './indexer.js';
 import { findMisnamedSubagentRows, initDatabase } from './db.js';
-import { getDbPath, getArchiveDir, statIfExists, getExcludedProjects, getExcludedPromptsPath } from './paths.js';
+import {
+  getDbPath, getArchiveDir, getConversationSourceDirs, statIfExists, getExcludedProjects, getExcludedPromptsPath,
+} from './paths.js';
+import { canCloneIn } from './clone-file.js';
+import { recloneArchive } from './reclone.js';
 import { pruneExcluded, pruneMatching, pruneProjects } from './prune.js';
 import { hasTextIndex, purgeDeletedWords } from './text-index.js';
 import { addExcludedPrompt, loadExcludedPrompts, promptPrefixError } from './prompt-rules.js';
@@ -131,6 +135,59 @@ function pruneByPrompt(args: string[]): void {
     }
   } finally {
     db.close();
+  }
+}
+
+const RECLONE_USAGE = 'Usage: index-cli reclone [--dry-run]';
+
+/** How often `reclone` says how far it is. */
+const RECLONE_PROGRESS_FILES = 1000;
+
+/** `reclone`: replace the full copies in the archive with clones of their originals. */
+async function reclone(args: string[]): Promise<void> {
+  const dryRun = args[0] === '--dry-run';
+  // Only these two shapes: a mistyped --dry-run would replace files.
+  if (args.length > (dryRun ? 1 : 0)) fail(RECLONE_USAGE);
+
+  const archiveDir = getArchiveDir();
+  if (!canCloneIn(archiveDir)) {
+    fail(
+      'Nothing was changed: re-cloning needs macOS and an archive on an APFS volume.\n' +
+        `The archive is ${archiveDir}`
+    );
+  }
+
+  console.log('Comparing archived transcripts with their originals...');
+  const res = await recloneArchive(archiveDir, getConversationSourceDirs(), {
+    dryRun,
+    onProgress: done => {
+      if (done % RECLONE_PROGRESS_FILES === 0) console.log(`  ${done} files checked`);
+    },
+  });
+
+  const size = `${(res.recloneBytes / 1e9).toFixed(2)} GB`;
+  console.log(dryRun
+    ? `\nWould share disk space with their originals: ${res.recloned} file(s), at most ${size}`
+    : `\nNow share disk space with their originals: ${res.recloned} file(s), ${size}`);
+  if (res.recloned > 0) console.log('Files that share it already are counted too.');
+  console.log('Left alone:');
+  console.log(`  no original       : ${res.noOriginal}`);
+  console.log(`  differ from it    : ${res.different} (the next sync refreshes the ones whose original has changed)`);
+  console.log(`  on another volume : ${res.otherVolume}`);
+
+  if (dryRun) {
+    console.log('\nDry run — nothing was replaced. Re-run without --dry-run to apply.');
+  } else if (res.recloned > 0) {
+    console.log(
+      "\nFree space may show up only after Time Machine's local snapshots expire. " +
+        'Running this again is safe, but it does the same work again.'
+    );
+  }
+
+  if (res.errors.length > 0) {
+    console.error(`\nFailed, left as they were: ${res.errors.length}`);
+    for (const { file, error } of res.errors) console.error(`  ${file}: ${error}`);
+    process.exitCode = 1;
   }
 }
 
@@ -306,6 +363,10 @@ async function main() {
         }
         break;
       }
+
+      case 'reclone':
+        await reclone(process.argv.slice(3));
+        break;
 
       case 'vacuum': {
         // SQLite never returns freed pages to the filesystem on its own, and nothing

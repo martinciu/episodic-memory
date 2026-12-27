@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.6.0-martinciu.8] - 2026-12-27 (fork: martinciu/episodic-memory)
+
+On a Mac, the archive no longer needs a second full copy of every conversation. Archived transcripts now share disk space with the originals, and one command does the same for the copies you already have.
+
+### Changed
+- **New archive copies take almost no extra disk space on macOS (APFS).** Sync and the `index` commands now clone a transcript instead of copying it: the two files share the same disk blocks until one of them changes. In a test, the clone of a 300 MB file took no extra space. An archived conversation is still a complete file of its own, so it stays when Claude Code deletes the original. Where the disk can't do that, you get a plain copy as before (#25; based on obra/episodic-memory#225).
+
+### Added
+- **`index --reclone` makes the copies already in your archive share disk space with their originals.** It replaces only files that are identical to their original, byte for byte, and leaves everything else alone: conversations whose original is gone or has changed, summaries, and the index. Run it with `--dry-run` first to see how many files that concerns. It needs macOS and an archive on an APFS volume, and says so if it can't run. You can interrupt it and run it again (#25).
+
+### After upgrading
+On a Mac, run `episodic-memory index --reclone --dry-run`, then `episodic-memory index --reclone`, once. On one Mac, 13,872 of 14,170 archived transcripts (17.6 GB) had an original of the same size. Compare `df` before and after to see what it gave you; the free space can take a while to show, because Time Machine's local snapshots can still hold the old blocks. Your index needs no repair or re-embedding.
+
 ## [1.6.0-martinciu.7] - 2026-12-27 (fork: martinciu/episodic-memory)
 
 Search now puts the conversation you're after closer to the top: it ranks by meaning and words together, and it no longer needs every word of your query to match. Your index needs no repair or re-embedding after the upgrade.

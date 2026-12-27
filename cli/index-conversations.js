@@ -65,6 +65,9 @@ COMMANDS:
                  runs too). --project <name> removes one project with its subagent
                  runs. If any match, --match also keeps such prompts out from now on
   --vacuum       Shrink the database file (reclaim freed pages)
+  --reclone      Make archived transcripts share disk space with their originals
+                 (macOS, APFS only) [--dry-run]. Replaces only files that are
+                 identical to their original; safe to interrupt and run again
 
 OPTIONS (put them after the command):
   --concurrency N    Parallel summarization (1-16, default: 1)
@@ -105,6 +108,9 @@ EXAMPLES:
 
   # Reclaim disk space after pruning
   index-conversations --vacuum
+
+  # See how many archived files could share disk space with their originals (no writes)
+  index-conversations --reclone --dry-run
 
 WORKFLOW:
   1. Initial setup: index-conversations --cleanup
@@ -167,6 +173,11 @@ async function main() {
       case 'vacuum':
       case '--vacuum':
         await runScript('vacuum', args);
+        break;
+
+      case 'reclone':
+      case '--reclone':
+        await runScript('reclone', args);
         break;
 
       default:

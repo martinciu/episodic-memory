@@ -2,7 +2,7 @@
 
 > **Fork status**
 > This is a maintained fork of [obra/episodic-memory](https://github.com/obra/episodic-memory), tracking upstream (currently synced with its main branch at a432bcb, 14 commits after v1.6.0).
-> Differs from upstream: multilingual `Xenova/bge-m3` embeddings (1024 dimensions, CLS pooling) in place of the upstream English-only model; oversized messages are truncated rather than skipped at index time; `index prune` / `index vacuum`; honest similarity scores for text-only hits; word search ranked by relevance and merged with search by meaning.
+> Differs from upstream: multilingual `Xenova/bge-m3` embeddings (1024 dimensions, CLS pooling) in place of the upstream English-only model; oversized messages are truncated rather than skipped at index time; `index prune` / `index vacuum`; on macOS, archived transcripts are APFS clones of the originals, and `index --reclone` does the same for older copies; honest similarity scores for text-only hits; word search ranked by relevance and merged with search by meaning.
 > Install from `episodic-memory@martinciu-forks` — not upstream's marketplace.
 
 Semantic search for Claude Code, Codex, Cursor, opencode, and Oh My Pi (OMP) conversations. Remember past discussions, decisions, and patterns.
@@ -393,6 +393,12 @@ Common operations:
   - `--project <name>` removes one project with its subagent runs. The next `index` or `--repair` indexes it again unless its folder is on the exclude list.
   - Sync and `index` apply the exclude list to folder names only. Codex, Cursor, opencode and Oh My Pi sessions are named after their working directory, so they can be indexed again even when that name is on the list.
   - For `--match`, see [Removing automated prompts](#removing-automated-prompts).
+- `--reclone` - Make transcripts that are already in the archive share disk space with their originals. macOS only, with the originals and the archive on the same APFS volume. New copies share it from the start, so one run after upgrading from 1.6.0-martinciu.7 or older is enough, or after restoring a backup.
+  - `--dry-run` compares the files and shows how many would share space, without replacing anything.
+  - It replaces a file only if it is identical to its original. Files that differ from their original, have none, or have it on another volume stay as they are. The originals, the summaries and the index aren't touched.
+  - You can interrupt it and run it again. A second run does the same work again, and the content stays the same.
+  - To see the effect, compare `df` before and after: `du` counts shared blocks twice. The free space can take a while to show, because Time Machine's local snapshots can still hold the old blocks.
+  - If a sync is running, it prints `sync already running` and exits 0 without doing anything. It exits 1 if a file couldn't be read, after handling the others.
 
 Conversations marked `DO NOT INDEX` (see [Excluding Conversations](#excluding-conversations)) are left alone by `--verify` and `--repair`, and by the commands that index: `--cleanup`, `--session`, `--rebuild` and `index` on its own. They aren't summarized or indexed, `--verify` and `--repair` don't report them, and any rows they already have stay. `--rebuild` deletes the whole database first, so it removes those rows too.
 
@@ -429,7 +435,7 @@ open output.html
 
 ## How It Works
 
-1. **Sync** - Copies conversation files from Claude Code and Codex transcript directories to archive; exports opencode sessions from SQLite into generated JSONL transcripts
+1. **Sync** - Copies conversation files from Claude Code and Codex transcript directories to archive; exports opencode sessions from SQLite into generated JSONL transcripts. On macOS with APFS the copy is a clone: it takes almost no extra disk space while the original exists, and it stays complete after the original is deleted
 2. **Parse** - Extracts user-agent exchanges from Claude Code JSONL, Codex rollout JSONL, or opencode transcript JSONL
 3. **Embed** - Generates vector embeddings using Transformers.js (local, offline)
 4. **Index** - Stores in SQLite, with sqlite-vec for similarity search and an FTS5 full-text index for word search

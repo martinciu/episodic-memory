@@ -6,6 +6,7 @@ import { getExcludedProjects, findJsonlFiles, projectFromArchivePath, statIfExis
 import { loadExcludedPrompts } from './prompt-rules.js';
 import { formatErrorSentinel, isSubagentTranscript, shouldQueueForSummary } from './summary-sentinel.js';
 import { getMaxMessageBytes } from './message-size.js';
+import { cloneOrCopyFile } from './clone-file.js';
 const EXCLUSION_MARKERS = [
     '<INSTRUCTIONS-TO-EPISODIC-MEMORY>DO NOT INDEX THIS CHAT</INSTRUCTIONS-TO-EPISODIC-MEMORY>',
     'Only use NO_INSIGHTS_FOUND',
@@ -144,7 +145,7 @@ function copyIfNewer(src, dest) {
     // and always remove the temp file so a failure never leaves a full copy behind.
     const tempDest = dest + '.tmp.' + process.pid;
     try {
-        fs.copyFileSync(src, tempDest);
+        cloneOrCopyFile(src, tempDest);
         for (let attempt = 0;; attempt++) {
             try {
                 fs.renameSync(tempDest, dest); // Atomic on same filesystem
