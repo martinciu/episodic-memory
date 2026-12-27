@@ -51,7 +51,8 @@ describe('index --reclone', () => {
 
   afterEach(() => {
     delete process.env.TEST_DB_PATH;
-    process.env.EPISODIC_MEMORY_CONFIG_DIR = previousConfigDir;
+    if (previousConfigDir === undefined) delete process.env.EPISODIC_MEMORY_CONFIG_DIR;
+    else process.env.EPISODIC_MEMORY_CONFIG_DIR = previousConfigDir;
     rmSync(testDir, { recursive: true, force: true });
   });
 
@@ -101,6 +102,16 @@ describe('index --reclone', () => {
     expect(inode(archived)).toBe(before);
   });
 
+  // On every platform: an unknown command would start a full index run.
+  it.each(['--reclone', 'reclone'])('index-conversations passes %s and its arguments on', command => {
+    const before = inode(archived);
+    const { status, stderr } = runIndexConversations(command, '--dryrun');
+
+    expect(status).toBe(1);
+    expect(stderr).toContain('Usage: index-cli reclone [--dry-run]');
+    expect(inode(archived)).toBe(before);
+  });
+
   it.skipIf(onMac)('refuses to run off macOS', () => {
     const before = inode(archived);
     const { status, stderr } = run('reclone');
@@ -135,7 +146,6 @@ describe('index --reclone', () => {
       expect(verify.stdout).toContain('Out of step with the archive: 0 ');
     });
 
-    // An unknown command falls through to a full index run.
     it.each(['--reclone', 'reclone'])('index-conversations knows %s', command => {
       const before = inode(archived);
       const { status, stdout } = runIndexConversations(command, '--dry-run');

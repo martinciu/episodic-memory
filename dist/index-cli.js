@@ -13,8 +13,9 @@ import path from 'path';
 import { getSyncLockPath } from './logging.js';
 import { acquireFileLock, readLockHolder, releaseFileLock } from './file-lock.js';
 const command = process.argv[2];
-// Serialize the whole CLI with `sync-cli`: every command can initialize or
-// migrate the database, and rebuild also deletes the database and summaries.
+// Serialize the whole CLI with `sync-cli`: almost every command can initialize or
+// migrate the database, rebuild also deletes the database and summaries, and reclone
+// replaces archive files that sync writes.
 const syncLockPath = getSyncLockPath();
 const syncLock = acquireFileLock(syncLockPath);
 if (!syncLock) {
@@ -133,8 +134,15 @@ async function reclone(args) {
     if (args.length > (dryRun ? 1 : 0))
         fail(RECLONE_USAGE);
     const archiveDir = getArchiveDir();
-    if (!canCloneIn(archiveDir)) {
-        fail('Nothing was changed: re-cloning needs macOS and an archive on an APFS volume.\n' +
+    let canClone;
+    try {
+        canClone = canCloneIn(archiveDir);
+    }
+    catch (error) {
+        fail(`Nothing was changed: the archive folder can't be written to.\n${errorMessage(error)}`);
+    }
+    if (!canClone) {
+        fail("Nothing was changed: files can't be cloned in the archive folder. That needs macOS and an APFS volume.\n" +
             `The archive is ${archiveDir}`);
     }
     console.log('Comparing archived transcripts with their originals...');
@@ -153,7 +161,7 @@ async function reclone(args) {
         console.log('Files that share it already are counted too.');
     console.log('Left alone:');
     console.log(`  no original       : ${res.noOriginal}`);
-    console.log(`  differ from it    : ${res.different} (the next sync refreshes the ones whose original has changed)`);
+    console.log(`  differ from it    : ${res.different} (the next sync refreshes those whose original is newer, except in excluded projects)`);
     console.log(`  on another volume : ${res.otherVolume}`);
     if (dryRun) {
         console.log('\nDry run — nothing was replaced. Re-run without --dry-run to apply.');
@@ -379,9 +387,12 @@ async function main() {
                 break;
             }
             case 'index-all':
-            default:
+            case undefined:
                 await indexConversations(undefined, undefined, concurrency, noSummaries);
                 break;
+            // Not a full index run: that can pay for summaries.
+            default:
+                fail(`Unknown command: ${command}`);
         }
     }
     catch (error) {
