@@ -25,9 +25,16 @@ Search your episodic memory of past Claude Code, Codex, and opencode conversatio
 
 ### Search Modes
 
-- **`vector`** - Semantic similarity search using embeddings
-- **`text`** - Text matching: every word of the query must appear in the exchange (case-insensitive for ASCII letters)
-- **`both`** - Combined semantic + text search (default, recommended)
+- **`vector`** - By meaning: semantic similarity search using embeddings
+- **`text`** - By words: exchanges that have some of the words, best matches first, ignoring case and diacritics. A result doesn't prove that all the words are there
+- **`both`** - Meaning and words together, merged by rank (default, recommended). Returns at most `limit` results. The percentage covers meaning only, so percentages aren't in descending order, and results found only by words have none
+
+How words match, in `text` and in the word half of `both`:
+
+- An exact name such as `better-sqlite3` also counts as a whole, so text that has it as written usually ranks first
+- A word of 5 or more characters without a digit also finds words that begin like it (`cache` also finds `caching`)
+- Other words find only themselves: a short git SHA doesn't find the full one
+- A word isn't found in the middle of a longer one
 
 ### Single-Concept Search
 
@@ -138,4 +145,4 @@ Both tools return errors as text content with `isError: true`:
   - Use `startLine`/`endLine` to paginate
   - Conversations can be 1000+ lines
 - Vector search uses sqlite-vec with cached embeddings
-- Text search matches each word with SQL `LIKE`; there is no full-text index
+- Text search uses an FTS5 full-text index, kept current by triggers in the database

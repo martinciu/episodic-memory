@@ -43,7 +43,14 @@ const SearchInputSchema = z
         'Search query - string for single concept, array of strings for multi-concept AND search'
       ),
     mode: SearchModeEnum.default('both').describe(
-      'Search mode: "vector" for semantic similarity, "text" for exact matching, "both" for combined (default: "both"). Only used for single-concept searches.'
+      'Search mode (default: "both"). "vector": by meaning. ' +
+      '"text": by words. Exchanges that have some of the words, best matches first, ignoring case and diacritics; ' +
+      'an exact name such as better-sqlite3 usually ranks first; a word of 5 or more characters without a digit also finds ' +
+      'words that begin like it; a word is not found in the middle of a longer one, and a short git SHA does not find the full one; ' +
+      'a result does not prove that all the words are there. ' +
+      '"both": the two lists merged by rank, at most `limit` results. Percentages cover meaning only, ' +
+      'so they are not in descending order, and word-only matches have none. ' +
+      'Only used for single-concept searches.'
     ),
     limit: z
       .number()

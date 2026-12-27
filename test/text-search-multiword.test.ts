@@ -241,7 +241,11 @@ describe('text search: some of the words, best first (#127, #5)', () => {
       vi.spyOn(console, 'error').mockImplementation(() => {});
       const close = vi.spyOn(Database.prototype, 'close');
 
-      await expect(searchIds('authentication')).rejects.toThrow('text index');
+      const error = await searchIds('authentication').catch(thrown => thrown);
+
+      expect(error.message).toContain('text index');
+      // Nothing was caught: an own `cause` property, even an undefined one, gets printed.
+      expect(Object.hasOwn(error, 'cause')).toBe(false);
       expect(close).toHaveBeenCalledTimes(1);
     });
 

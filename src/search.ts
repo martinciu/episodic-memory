@@ -264,7 +264,12 @@ export async function searchConversations(
     if (unavailable) {
       if (mode === 'text') {
         db.close();
-        throw new Error(`Text search isn't available: ${unavailable}.${remedy}`, { cause });
+        // No options without a cause: `{ cause: undefined }` still makes the property, and the
+        // CLI would print it.
+        throw new Error(
+          `Text search isn't available: ${unavailable}.${remedy}`,
+          cause === undefined ? undefined : { cause }
+        );
       }
       console.error(`episodic-memory: ${unavailable}, searching by meaning only`);
     }

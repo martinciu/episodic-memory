@@ -124,7 +124,9 @@ Tests use `mkdtempSync`, set `TEST_DB_PATH`/`TEST_PROJECTS_DIR`/`EPISODIC_MEMORY
 src/
   embeddings.ts          # encoder pipeline; query and exchange embedders
   embedding-migration.ts # version constant + lock + batch migration
-  search.ts              # vector + text search; multi-concept aggregation
+  search.ts              # vector + text search, fused in `both`; multi-concept aggregation
+  text-index.ts          # FTS5 index over exchanges, its triggers (built and repaired on open) and the query builder
+  rank-fusion.ts         # reciprocal rank fusion of the two lists of `both`
   indexer.ts             # incremental index from sources to vec_exchanges
   sync.ts / sync-cli.ts  # source→archive copy + index, with reentrancy guard
   summarizer.ts          # Claude Agent SDK calls; persistSession: false guard

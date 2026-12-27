@@ -25479,7 +25479,10 @@ async function searchConversations(query, options = {}) {
     if (unavailable) {
       if (mode === "text") {
         db.close();
-        throw new Error(`Text search isn't available: ${unavailable}.${remedy}`, { cause });
+        throw new Error(
+          `Text search isn't available: ${unavailable}.${remedy}`,
+          cause === void 0 ? void 0 : { cause }
+        );
       }
       console.error(`episodic-memory: ${unavailable}, searching by meaning only`);
     }
@@ -27473,7 +27476,7 @@ function formatCursorConversationAsMarkdown(lines) {
 }
 
 // src/version.ts
-var VERSION = "1.6.0-martinciu.6";
+var VERSION = "1.6.0-martinciu.7";
 
 // src/mcp-server.ts
 import fs5 from "fs";
@@ -27487,7 +27490,7 @@ var SearchInputSchema = external_exports.object({
     "Search query - string for single concept, array of strings for multi-concept AND search"
   ),
   mode: SearchModeEnum.default("both").describe(
-    'Search mode: "vector" for semantic similarity, "text" for exact matching, "both" for combined (default: "both"). Only used for single-concept searches.'
+    'Search mode (default: "both"). "vector": by meaning. "text": by words. Exchanges that have some of the words, best matches first, ignoring case and diacritics; an exact name such as better-sqlite3 usually ranks first; a word of 5 or more characters without a digit also finds words that begin like it; a word is not found in the middle of a longer one, and a short git SHA does not find the full one; a result does not prove that all the words are there. "both": the two lists merged by rank, at most `limit` results. Percentages cover meaning only, so they are not in descending order, and word-only matches have none. Only used for single-concept searches.'
   ),
   limit: external_exports.number().int().min(1).max(50).default(10).describe("Maximum number of results to return (default: 10)"),
   after: external_exports.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Date must be in YYYY-MM-DD format").optional().describe("Only return conversations after this date (YYYY-MM-DD format)"),

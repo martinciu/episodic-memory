@@ -20,13 +20,20 @@ for (let i = 0; i < args.length; i++) {
     console.log(`
 Usage: episodic-memory search [OPTIONS] <query>
 
-Search indexed conversations using semantic similarity or exact text matching.
+Search indexed conversations by meaning, by words, or both.
 
 MODES:
-  (default)      Combined vector + text search
-  --vector       Vector similarity only (semantic)
-  --text         Text matching only: every word of the query must appear in the
-                 exchange (best for git SHAs, error codes — not natural language)
+  (default)      Meaning and words together, merged into one list of at most
+                 --limit results. The percentage covers meaning only, so it isn't
+                 in descending order; results found only by words have none.
+  --vector       Meaning only (vector similarity)
+  --text         Words only: exchanges that have some of the words, best matches
+                 first, ignoring case and diacritics. A result doesn't prove that
+                 all the words are there. An exact name such as better-sqlite3
+                 usually ranks first. A word of 5 or more characters without a
+                 digit also finds words that begin like it. A word isn't found in
+                 the middle of a longer one, and a short git SHA doesn't find the
+                 full one.
 
 OPTIONS:
   --after DATE          Only conversations after YYYY-MM-DD
@@ -40,11 +47,11 @@ OPTIONS:
   --help, -h            Show this help
 
 EXAMPLES:
-  # Semantic search
+  # By meaning and words (default)
   episodic-memory search "React Router authentication errors"
 
-  # Find exact string
-  episodic-memory search --text "a1b2c3d4e5f6"
+  # Find an exact name
+  episodic-memory search --text "better-sqlite3"
 
   # Time filtering
   episodic-memory search --after 2025-09-01 "refactoring"
@@ -55,8 +62,8 @@ EXAMPLES:
   # Filter to one git branch
   episodic-memory search --git-branch feature/login "validation"
 
-  # Combine modes
-  episodic-memory search --both "React Router data loading"
+  # By meaning only
+  episodic-memory search --vector "React Router data loading"
 
   # Multi-concept search (AND - all concepts must match)
   episodic-memory search "React Router" "authentication" "JWT"

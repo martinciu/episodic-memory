@@ -75,6 +75,32 @@ CREATE VIRTUAL TABLE vec_exchanges USING vec0(
 );
 ```
 
+### `text_index` and `text_index_rows`
+
+Full-text index over the two message columns of `exchanges` (SQLite FTS5), used by text search. Defined in `src/text-index.ts`.
+
+```sql
+CREATE TABLE text_index_rows (entry INTEGER PRIMARY KEY, exchange_id TEXT NOT NULL UNIQUE);
+
+CREATE VIRTUAL TABLE text_index USING fts5(
+  user_message, assistant_message,
+  content='', contentless_delete=1, tokenize="unicode61 remove_diacritics 2"
+);
+```
+
+- `text_index` is contentless: it indexes the words without storing the text again. Its `rowid` is `text_index_rows.entry`.
+- `text_index_rows` maps each entry to its exchange. The index has its own integer key because `exchanges` has a TEXT primary key, and `VACUUM` may change its rowids.
+- `ł` and `Ł` are indexed as `l` and `L`, and a query is folded the same way: `remove_diacritics` leaves them alone.
+
+Triggers on `exchanges` keep the index current. They live in the database, so rows written by older plugin versions are indexed too. They use only SQL built into SQLite.
+
+| Trigger | Fires | Does |
+| --- | --- | --- |
+| `text_index_before_insert` | `BEFORE INSERT` | Removes the entry of a row that is about to be replaced (a `REPLACE` doesn't fire delete triggers) |
+| `text_index_after_insert` | `AFTER INSERT` | Adds the entry |
+| `text_index_after_delete` | `AFTER DELETE` | Removes the entry |
+| `text_index_after_update` | `AFTER UPDATE OF user_message, assistant_message` | Replaces the entry |
+
 ## Indexes
 
 ```sql
@@ -106,5 +132,7 @@ Schema changes are applied via migrations in `src/db.ts`:
 3. Populate with data from re-indexing if needed
 
 Migrations are idempotent - safe to run multiple times.
+
+`initDatabase()` also builds the text index when it isn't there, and builds it again when one of its tables or triggers is missing or its number of entries differs from the number of exchanges. If that fails, the database stays usable and the next open tries again.
 
 `initDatabase()` also corrects the `project` of subagent rows written by older versions. Those rows held the name of the transcript's own folder (`subagents`, `wf_…`); they get the name of the first folder under the archive.

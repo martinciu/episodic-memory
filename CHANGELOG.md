@@ -5,6 +5,38 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.6.0-martinciu.7] - 2026-12-27 (fork: martinciu/episodic-memory)
+
+Search now puts the conversation you're after closer to the top: it ranks by meaning and words together, and it no longer needs every word of your query to match. Your index needs no repair or re-embedding after the upgrade.
+
+### Changed
+- **The default search (`both`) merges meaning and words into one ranked list.** A result that matches both ways comes higher. Before, word matches needed every word of the query in one exchange and were added after the semantic ones, newest first (#5).
+- **Word search matches on some of the words and ranks by relevance.** More and rarer words count for more, case and diacritics don't matter (`lodz` finds `Łódź`), and an exact name such as `better-sqlite3` usually ranks first. A word of 5 or more characters without a digit also finds words that begin like it (`cache` also finds `caching`). This applies to `text` and to the word half of `both` (#5).
+- **`both` returns at most `limit` results.** Before, it could return up to twice as many (#5).
+- **Percentages in `both` are no longer in descending order.** They show similarity in meaning only, and results found only by words have none. Keep the order you get (#5).
+- **A `text` result no longer proves that all your words are there,** and "No results found." is rarer. Results come best first instead of newest first, and punctuation only separates words: `100%` searches for `100` (#5).
+- **A word is no longer found in the middle of a longer one:** `query` doesn't find `useQuery`. Words shorter than 5 characters or with a digit find only themselves, so `log` doesn't find `logging`, and a short git SHA doesn't find the full one (#5).
+- **A subagent result that matches your words clearly better can now come above a main-conversation one.** On equal and nearly equal matches, the main conversation still comes first (#5).
+
+`vector` mode and searches for several concepts at once return what they did before.
+
+### How much better
+We replayed 300 real searches in the default mode, each against only the conversations from before it was asked, on the previous version and on this one. Claude graded the 5,481 results without seeing which version had found what. The score (nDCG@10, from 0 to 1) says how close to the top the relevant conversations are. It covers the 253 searches that had any relevant result: 56 short (up to 4 words) and 197 long.
+
+| | before | now |
+| --- | ---: | ---: |
+| Score, all searches | 0.68 | 0.77 |
+| Score, short queries | 0.57 | 0.74 |
+| Score, long queries | 0.71 | 0.78 |
+| Searches that scored better / worse, of 253 | – | 147 / 47 |
+| Long queries with a fully relevant conversation in the results, of 219 | 149 | 158 |
+| Short queries with a fully relevant conversation in the results, of 81 | 39 | 38 |
+
+The last row is a loss. The previous version returned up to 20 results for a `limit` of 10, this one returns at most 10, and on balance one short query fewer shows its relevant conversation: two lost it, one of them had it only past the tenth result, and one gained it.
+
+### After upgrading
+The first sync, search or index command builds the word index, once. On a 786 MB index with 35,348 exchanges it took 4.4 s and about 63 MB more disk space. If it can't be built, for example on a full disk, `both` searches by meaning only and says so on stderr, `text` returns an error, and the next command tries again.
+
 ## [1.6.0-martinciu.6] - 2026-12-26 (fork: martinciu/episodic-memory)
 
 A project filter now finds the work of subagents, and filtered searches no longer come up short. Your index needs no repair or re-embedding after the upgrade.

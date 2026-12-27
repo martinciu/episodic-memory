@@ -186,7 +186,7 @@ episodic-memory index --cleanup
 
 # Search conversations
 episodic-memory search "React Router authentication"
-episodic-memory search --text "exact phrase"
+episodic-memory search --text "better-sqlite3"
 episodic-memory search --after 2025-09-01 "refactoring"
 
 # Display a conversation in readable format
@@ -398,7 +398,7 @@ Conversations marked `DO NOT INDEX` (see [Excluding Conversations](#excluding-co
 
 ### `episodic-memory search`
 
-Search indexed conversations using semantic similarity or exact text matching. See `episodic-memory search --help` for full options.
+Search indexed conversations by meaning, by words, or both (the default). See `episodic-memory search --help` for full options.
 
 ### `episodic-memory show`
 
@@ -432,8 +432,8 @@ open output.html
 1. **Sync** - Copies conversation files from Claude Code and Codex transcript directories to archive; exports opencode sessions from SQLite into generated JSONL transcripts
 2. **Parse** - Extracts user-agent exchanges from Claude Code JSONL, Codex rollout JSONL, or opencode transcript JSONL
 3. **Embed** - Generates vector embeddings using Transformers.js (local, offline)
-4. **Index** - Stores in SQLite with sqlite-vec for fast similarity search
-5. **Search** - Semantic search using vector similarity or exact text matching
+4. **Index** - Stores in SQLite, with sqlite-vec for similarity search and an FTS5 full-text index for word search
+5. **Search** - Finds conversations by meaning (vector similarity), by words, or both at once
 
 ## Excluding Conversations
 
@@ -484,7 +484,7 @@ When installed as a Claude Code, Codex, or opencode plugin, episodic-memory prov
 
 #### `search`
 
-Search indexed conversations using semantic similarity or exact text matching.
+Search indexed conversations by meaning, by words, or both.
 
 **Single-concept search**: Pass a string query
 ```json
@@ -515,12 +515,20 @@ Search indexed conversations using semantic similarity or exact text matching.
 - `include_sidechains` (boolean): Include subagent/workflow (sidechain) conversations, de-ranked below main-thread matches (default: `true`; set `false` to search only the main thread)
 - `response_format` ('markdown' | 'json'): Output format (default: 'markdown')
 
-**Text-match behavior:** In `text` mode (and the text half of `both`), an exchange
-matches when every word of the query appears in it, in your message or the reply,
-in any order. Upper and lower case count as the same for ASCII letters, a word also
-matches inside a longer one, and there is no stemming. So `text` is best for exact
-strings (git SHAs, error codes) and a few words, rather than natural-language
-phrases. Use `vector` or `both` for descriptive queries.
+**Search modes:**
+
+- `both` (default) searches by meaning and by words, and merges the two lists by rank. It returns at most `limit` results, best first. The percentage shows similarity in meaning only, so percentages aren't in descending order, and results found only by words have none.
+- `text` finds exchanges that have some of the words, in your message or the reply, best matches first: more and rarer words count for more. A result doesn't prove that all the words are there.
+- `vector` searches by meaning only.
+
+**How words match** (in `text`, and in the word half of `both`):
+
+- Case and diacritics don't matter: `lodz` finds `Łódź`.
+- Punctuation separates words. An exact name such as `better-sqlite3` also counts as a whole, so text that has it as written usually ranks first.
+- A word of 5 or more characters without a digit also finds words that begin like it: its last two characters may differ, and at least four must be the same. `cache` also finds `caching`. The exact word counts for more.
+- Other words find only themselves: `log` doesn't find `logging`, and a short git SHA doesn't find the full one.
+- A word isn't found in the middle of a longer one: `query` doesn't find `useQuery`.
+- Only the first 64 different words of a query count.
 
 **Sidechain conversations:** Work that happens inside subagents or `Workflow`
 runs is recorded as *sidechain* exchanges. These are searched by default and

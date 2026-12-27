@@ -25,6 +25,11 @@ mcp__plugin_episodic-memory_episodic-memory__search
   limit: 10
 ```
 
+`mode` picks how the search matches:
+- `both` (default): meaning and words together, at most `limit` results, best first. Don't re-sort them by percentage: it covers meaning only, so it isn't in descending order, and results found only by words have none.
+- `text`: exchanges that have some of the words, best matches first, ignoring case and diacritics. A result doesn't prove that all the words are there. An exact name such as `better-sqlite3` usually ranks first. A word of 5 or more characters without a digit also finds words that begin like it. A word isn't found in the middle of a longer one, and a short git SHA doesn't find the full one.
+- `vector`: meaning only.
+
 This returns:
 - Project name and date
 - Conversation summary (AI-generated)
