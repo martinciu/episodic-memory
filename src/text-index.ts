@@ -16,6 +16,48 @@ export function foldForIndex(text: string): string {
   return text.replaceAll('ł', 'l').replaceAll('Ł', 'L');
 }
 
+/** Whether a word also finds the words that begin as it does. The measurement flips this line. */
+export const MATCH_WORD_BEGINNINGS = true;
+
+// The runs unicode61 keeps together: letters, digits and private-use characters.
+const TERM = /[\p{L}\p{N}\p{Co}]+/gu;
+
+// A pasted paragraph as the query would otherwise take seconds. Bounds the compound names too.
+const MAX_QUERY_TERMS = 64;
+
+const quoted = (text: string) => `"${text.replaceAll('"', '""')}"`;
+
+/**
+ * The FTS5 expression for a query: any of its terms will do, and bm25() puts the rows with more
+ * and rarer ones first. All of it is quoted, so nothing in a query is read as FTS5 syntax.
+ * null when the query has no terms.
+ */
+export function buildTextQuery(query: string, wordBeginnings: boolean = MATCH_WORD_BEGINNINGS): string | null {
+  const text = foldForIndex(query.normalize('NFC').toLowerCase());
+  const terms = new Set([...new Set(text.match(TERM))].slice(0, MAX_QUERY_TERMS));
+  if (terms.size === 0) return null;
+
+  const alternatives = new Set<string>();
+  for (const term of terms) {
+    alternatives.add(quoted(term));
+    const characters = [...term];
+    // Without its ending, to find the word's other forms too.
+    if (wordBeginnings && characters.length >= 5 && !/\p{N}/u.test(term)) {
+      alternatives.add(`${quoted(characters.slice(0, Math.max(4, characters.length - 2)).join(''))}*`);
+    }
+  }
+
+  // A compound name (better-sqlite3, charm.land, a path) also as it stands, so that it ranks
+  // above rows that only have its terms. A NUL would end the expression early.
+  const compounds = new Set(text.split(/[\s\0]+/).filter(word => {
+    const inWord = word.match(TERM) ?? [];
+    return inWord.length > 1 && inWord.every(term => terms.has(term));
+  }));
+  for (const compound of [...compounds].slice(0, MAX_QUERY_TERMS)) alternatives.add(quoted(compound));
+
+  return [...alternatives].join(' OR ');
+}
+
 const removeEntry = (id: string) => `
   DELETE FROM text_index WHERE rowid IN (SELECT entry FROM text_index_rows WHERE exchange_id = ${id});
   DELETE FROM text_index_rows WHERE exchange_id = ${id};`;

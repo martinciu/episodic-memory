@@ -1,4 +1,5 @@
 import { initDatabase } from './db.js';
+import { buildTextQuery, hasTextIndex } from './text-index.js';
 import { initEmbeddings, generateQueryEmbedding } from './embeddings.js';
 import { isErroredSentinel } from './summary-sentinel.js';
 import fs from 'fs';
@@ -14,6 +15,12 @@ import { readLines } from './lines.js';
  * normalized embeddings.
  */
 const SIDECHAIN_DISTANCE_PENALTY = 0.05;
+/**
+ * The same de-rank for word matches (#4). bm25 scores have no fixed scale, so a sidechain
+ * row's score loses a share of itself rather than a fixed amount: the main thread comes first
+ * on ties and near-ties, and a clearly better sidechain still gets ahead.
+ */
+const SIDECHAIN_TEXT_PENALTY = 0.1;
 /**
  * Build the AND-clause and bound-parameter list that constrains a search
  * by the optional time and metadata filters. Bound parameters keep us
@@ -47,37 +54,8 @@ function buildSearchFilters(options) {
         params,
     };
 }
-/**
- * Escape LIKE wildcards so user input is treated as a literal substring.
- * Callers must use `ESCAPE '\\'` on the LIKE expression.
- */
-export function escapeLikePattern(term) {
-    return term.replace(/\\/g, '\\\\').replace(/%/g, '\\%').replace(/_/g, '\\_');
-}
-/**
- * Split a text-search query into whitespace-separated terms.
- * Multi-word queries match when every term appears somewhere in the exchange
- * (user or assistant message), in any order — not only as one contiguous phrase.
- */
-export function tokenizeTextQuery(query) {
-    return query.trim().split(/\s+/).filter(t => t.length > 0);
-}
-/**
- * Build the text-match WHERE fragment and bound params for LIKE search.
- * One AND-ed clause per token; each token may hit user_message or assistant_message.
- */
-export function buildTextMatchClause(query) {
-    const tokens = tokenizeTextQuery(query);
-    // Empty / whitespace-only: keep previous %% semantics (match all messages).
-    const terms = tokens.length > 0 ? tokens : [''];
-    const parts = [];
-    const params = [];
-    for (const term of terms) {
-        parts.push(`(e.user_message LIKE ? ESCAPE '\\' OR e.assistant_message LIKE ? ESCAPE '\\')`);
-        const pattern = `%${escapeLikePattern(term)}%`;
-        params.push(pattern, pattern);
-    }
-    return { sql: parts.join(' AND '), params };
+function buildSidechainClause(options) {
+    return options.include_sidechains === false ? 'AND e.is_sidechain = 0' : '';
 }
 const EXCHANGE_SELECT_COLUMNS = `
         e.id,
@@ -151,10 +129,38 @@ function validateISODate(dateStr, paramName) {
         throw new Error(`Invalid ${paramName} date: "${dateStr}". Not a valid calendar date.`);
     }
 }
+/**
+ * The best `count` rows by the query's words, best first. They have no distance: they aren't
+ * scored against the query embedding, and must not pass for 100%-similarity vector hits (#18).
+ */
+function searchByWords(db, query, options, count) {
+    const match = buildTextQuery(query);
+    if (!match)
+        return [];
+    const { sql: filterClause, params: filterParams } = buildSearchFilters(options);
+    // Ids first, the wide columns only for the rows kept: a common word matches most of them.
+    // CROSS JOIN keeps the index outermost, so that no filter's index can lead and run the
+    // text query again for every row it lets through.
+    return db.prepare(`
+    SELECT ${EXCHANGE_SELECT_COLUMNS}
+    FROM (
+      SELECT e.id, e.timestamp, bm25(text_index) * (1 - ? * e.is_sidechain) AS score
+      FROM text_index
+      CROSS JOIN text_index_rows AS r ON r.entry = text_index.rowid
+      CROSS JOIN exchanges AS e ON e.id = r.exchange_id
+      WHERE text_index MATCH ?
+        ${buildSidechainClause(options)}
+        ${filterClause}
+      ORDER BY score, e.timestamp DESC, e.id
+      LIMIT ?
+    ) AS ranked
+    JOIN exchanges AS e ON e.id = ranked.id
+    ORDER BY ranked.score, ranked.timestamp DESC, ranked.id
+  `).all(SIDECHAIN_TEXT_PENALTY, match, ...filterParams, count);
+}
 export async function searchConversations(query, options = {}) {
     const { limit = 10, mode = 'both', after, before } = options;
-    const includeSidechains = options.include_sidechains !== false;
-    const sidechainClause = includeSidechains ? '' : 'AND e.is_sidechain = 0';
+    const sidechainClause = buildSidechainClause(options);
     // Validate date parameters
     if (after)
         validateISODate(after, '--after');
@@ -200,26 +206,18 @@ export async function searchConversations(query, options = {}) {
         }
     }
     if (mode === 'text' || mode === 'both') {
-        // Text search: AND of per-token LIKE patterns so multi-word queries match
-        // when every term appears somewhere in the exchange (any order, either field).
-        // See #127 — whole-query contiguous substring matching returned empty for
-        // typical multi-word searches that are not verbatim phrases. Sidechain rows
-        // are de-ranked (ordered after main-thread rows), not excluded (#128).
-        const { sql: textMatchSql, params: textMatchParams } = buildTextMatchClause(query);
-        // No distance column here: text hits are LIKE matches, not scored against
-        // the query embedding. Leaving distance undefined keeps them from
-        // masquerading as 100%-similarity vector hits in 'both' mode (#18).
-        const textStmt = db.prepare(`
-      SELECT
-        ${EXCHANGE_SELECT_COLUMNS}
-      FROM exchanges AS e
-      WHERE ${textMatchSql}
-        ${sidechainClause}
-        ${filterClause}
-      ORDER BY e.is_sidechain ASC, e.timestamp DESC
-      LIMIT ?
-    `);
-        const textResults = textStmt.all(...textMatchParams, ...filterParams, limit);
+        let textResults = [];
+        if (hasTextIndex(db)) {
+            textResults = searchByWords(db, query, options, limit);
+        }
+        else if (mode === 'text') {
+            db.close();
+            throw new Error("Text search isn't available: the text index isn't built yet. " +
+                'Opening the database again tries to build it.');
+        }
+        else {
+            console.error("episodic-memory: the text index isn't built yet, searching by meaning only");
+        }
         if (mode === 'both') {
             // Merge and deduplicate by ID
             const seenIds = new Set(results.map(r => r.id));

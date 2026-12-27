@@ -180,6 +180,23 @@ describe('search sidechain visibility', () => {
     expect(results[1].exchange.isSidechain).toBe(true);
   });
 
+  it('a clearly better sidechain outranks a weak main-thread match (text)', async () => {
+    const unrelated = ['tmux status line', 'font ligatures', 'cron mail', 'dns cache', 'shell prompt'];
+    await seed('proj', {
+      'main.jsonl': makeExchangeLines({ seq: 1, sessionId: 's-main', isSidechain: false, topic: 'quorum' }),
+      'sub.jsonl': makeExchangeLines({ seq: 2, sessionId: 's-sub', isSidechain: true, topic: 'quorum lease fencing' }),
+      // bm25 weighs a word that most rows have at almost nothing.
+      ...Object.fromEntries(unrelated.map((topic, i) => [
+        `other-${i}.jsonl`,
+        makeExchangeLines({ seq: 3 + i, sessionId: `s-other-${i}`, isSidechain: false, topic }),
+      ])),
+    });
+
+    const results = await searchConversations('quorum lease fencing', { mode: 'text', limit: 10 });
+
+    expect(results.map(r => r.exchange.isSidechain)).toEqual([true, false]);
+  });
+
   it('returns both main-thread and sidechain rows by default', async () => {
     await seed('proj', {
       'main.jsonl': makeExchangeLines({ seq: 1, sessionId: 's-main', isSidechain: false, topic: 'retry backoff jitter' }),
@@ -192,12 +209,8 @@ describe('search sidechain visibility', () => {
     expect(kinds.has(true)).toBe(true);
   });
 
-  // AC-3: pin the text path's matching contract as it ships — the whole query
-  // is matched as one contiguous, case-insensitive substring (no tokenization).
-  // Text search is a multi-word AND of per-token LIKEs (#144): a query matches
-  // when every word appears somewhere in the exchange, in any order. This
-  // supersedes the older whole-query "contiguous substring" contract.
-  describe('text-match contract (multi-word AND of tokens, #144)', () => {
+  // AC-3: the text path's matching contract: any of the query's words, in any order (#5).
+  describe('text-match contract (any of the words, #5)', () => {
     beforeEach(async () => {
       await seed('proj', {
         's.jsonl': makeExchangeLines({
@@ -208,19 +221,19 @@ describe('search sidechain visibility', () => {
       });
     });
 
-    it('matches when all query words are present (contiguous order)', async () => {
+    it('matches when all query words are present', async () => {
       const results = await searchConversations('alpha beta gamma', { mode: 'text', limit: 10 });
       expect(results.length).toBe(1);
     });
 
-    it('matches regardless of word order — tokens are AND-ed, not a substring (#144)', async () => {
+    it('matches regardless of word order', async () => {
       const results = await searchConversations('gamma alpha beta', { mode: 'text', limit: 10 });
       expect(results.length).toBe(1);
     });
 
-    it('does not match when the query includes a word absent from the run', async () => {
+    it('still matches when the query includes a word absent from the run', async () => {
       const results = await searchConversations('alpha beta epsilon gamma', { mode: 'text', limit: 10 });
-      expect(results).toEqual([]);
+      expect(results.length).toBe(1);
     });
   });
 });

@@ -24854,6 +24854,32 @@ var DEFAULT_MAX_MESSAGE_BYTES = 256 * 1024;
 // src/text-index.ts
 var TABLES = ["text_index", "text_index_rows"];
 var folded = (column) => `replace(replace(${column}, '\u0142', 'l'), '\u0141', 'L')`;
+function foldForIndex(text) {
+  return text.replaceAll("\u0142", "l").replaceAll("\u0141", "L");
+}
+var MATCH_WORD_BEGINNINGS = true;
+var TERM = /[\p{L}\p{N}\p{Co}]+/gu;
+var MAX_QUERY_TERMS = 64;
+var quoted = (text) => `"${text.replaceAll('"', '""')}"`;
+function buildTextQuery(query, wordBeginnings = MATCH_WORD_BEGINNINGS) {
+  const text = foldForIndex(query.normalize("NFC").toLowerCase());
+  const terms = new Set([...new Set(text.match(TERM))].slice(0, MAX_QUERY_TERMS));
+  if (terms.size === 0) return null;
+  const alternatives = /* @__PURE__ */ new Set();
+  for (const term of terms) {
+    alternatives.add(quoted(term));
+    const characters = [...term];
+    if (wordBeginnings && characters.length >= 5 && !/\p{N}/u.test(term)) {
+      alternatives.add(`${quoted(characters.slice(0, Math.max(4, characters.length - 2)).join(""))}*`);
+    }
+  }
+  const compounds = new Set(text.split(/[\s\0]+/).filter((word) => {
+    const inWord = word.match(TERM) ?? [];
+    return inWord.length > 1 && inWord.every((term) => terms.has(term));
+  }));
+  for (const compound of [...compounds].slice(0, MAX_QUERY_TERMS)) alternatives.add(quoted(compound));
+  return [...alternatives].join(" OR ");
+}
 var removeEntry = (id) => `
   DELETE FROM text_index WHERE rowid IN (SELECT entry FROM text_index_rows WHERE exchange_id = ${id});
   DELETE FROM text_index_rows WHERE exchange_id = ${id};`;
@@ -24877,6 +24903,9 @@ function countInSchema(db, tables, triggers = []) {
         OR (type = 'trigger' AND name IN (${list(triggers)}))`
   ).get();
   return row.n;
+}
+function hasTextIndex(db) {
+  return countInSchema(db, TABLES) === TABLES.length;
 }
 function indexState(db) {
   const triggers = Object.keys(TRIGGERS);
@@ -25259,6 +25288,7 @@ function withoutCarriageReturn(line) {
 
 // src/search.ts
 var SIDECHAIN_DISTANCE_PENALTY = 0.05;
+var SIDECHAIN_TEXT_PENALTY = 0.1;
 function buildSearchFilters(options) {
   const parts = [];
   const params = [];
@@ -25287,25 +25317,8 @@ function buildSearchFilters(options) {
     params
   };
 }
-function escapeLikePattern(term) {
-  return term.replace(/\\/g, "\\\\").replace(/%/g, "\\%").replace(/_/g, "\\_");
-}
-function tokenizeTextQuery(query) {
-  return query.trim().split(/\s+/).filter((t) => t.length > 0);
-}
-function buildTextMatchClause(query) {
-  const tokens = tokenizeTextQuery(query);
-  const terms = tokens.length > 0 ? tokens : [""];
-  const parts = [];
-  const params = [];
-  for (const term of terms) {
-    parts.push(
-      `(e.user_message LIKE ? ESCAPE '\\' OR e.assistant_message LIKE ? ESCAPE '\\')`
-    );
-    const pattern = `%${escapeLikePattern(term)}%`;
-    params.push(pattern, pattern);
-  }
-  return { sql: parts.join(" AND "), params };
+function buildSidechainClause(options) {
+  return options.include_sidechains === false ? "AND e.is_sidechain = 0" : "";
 }
 var EXCHANGE_SELECT_COLUMNS = `
         e.id,
@@ -25368,10 +25381,30 @@ function validateISODate(dateStr, paramName) {
     throw new Error(`Invalid ${paramName} date: "${dateStr}". Not a valid calendar date.`);
   }
 }
+function searchByWords(db, query, options, count) {
+  const match = buildTextQuery(query);
+  if (!match) return [];
+  const { sql: filterClause, params: filterParams } = buildSearchFilters(options);
+  return db.prepare(`
+    SELECT ${EXCHANGE_SELECT_COLUMNS}
+    FROM (
+      SELECT e.id, e.timestamp, bm25(text_index) * (1 - ? * e.is_sidechain) AS score
+      FROM text_index
+      CROSS JOIN text_index_rows AS r ON r.entry = text_index.rowid
+      CROSS JOIN exchanges AS e ON e.id = r.exchange_id
+      WHERE text_index MATCH ?
+        ${buildSidechainClause(options)}
+        ${filterClause}
+      ORDER BY score, e.timestamp DESC, e.id
+      LIMIT ?
+    ) AS ranked
+    JOIN exchanges AS e ON e.id = ranked.id
+    ORDER BY ranked.score, ranked.timestamp DESC, ranked.id
+  `).all(SIDECHAIN_TEXT_PENALTY, match, ...filterParams, count);
+}
 async function searchConversations(query, options = {}) {
   const { limit = 10, mode = "both", after, before } = options;
-  const includeSidechains = options.include_sidechains !== false;
-  const sidechainClause = includeSidechains ? "" : "AND e.is_sidechain = 0";
+  const sidechainClause = buildSidechainClause(options);
   if (after) validateISODate(after, "--after");
   if (before) validateISODate(before, "--before");
   const db = initDatabase();
@@ -25407,18 +25440,17 @@ async function searchConversations(query, options = {}) {
     }
   }
   if (mode === "text" || mode === "both") {
-    const { sql: textMatchSql, params: textMatchParams } = buildTextMatchClause(query);
-    const textStmt = db.prepare(`
-      SELECT
-        ${EXCHANGE_SELECT_COLUMNS}
-      FROM exchanges AS e
-      WHERE ${textMatchSql}
-        ${sidechainClause}
-        ${filterClause}
-      ORDER BY e.is_sidechain ASC, e.timestamp DESC
-      LIMIT ?
-    `);
-    const textResults = textStmt.all(...textMatchParams, ...filterParams, limit);
+    let textResults = [];
+    if (hasTextIndex(db)) {
+      textResults = searchByWords(db, query, options, limit);
+    } else if (mode === "text") {
+      db.close();
+      throw new Error(
+        "Text search isn't available: the text index isn't built yet. Opening the database again tries to build it."
+      );
+    } else {
+      console.error("episodic-memory: the text index isn't built yet, searching by meaning only");
+    }
     if (mode === "both") {
       const seenIds = new Set(results.map((r) => r.id));
       for (const textResult of textResults) {
