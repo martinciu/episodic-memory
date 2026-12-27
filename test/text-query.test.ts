@@ -60,9 +60,10 @@ describe('buildTextQuery', () => {
   });
 
   it('makes no compound name of words past the first 64', () => {
-    const path = Array.from({ length: 1000 }, (_, i) => `w${i}`).join('/');
+    const words = Array.from({ length: 64 }, (_, i) => `w${i}`);
 
-    expect(buildTextQuery(path, false)!.split(' OR ')).toHaveLength(64);
+    // Short enough to be a phrase, but its words aren't searched for.
+    expect(buildTextQuery(`${words.join(' ')} x-y`, false)!.split(' OR ')).toHaveLength(64);
   });
 
   it('gives the compound names 64 parts between them', () => {

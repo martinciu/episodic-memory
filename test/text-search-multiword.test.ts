@@ -134,6 +134,15 @@ describe('text search: some of the words, best first (#127, #5)', () => {
     expect(await searchIds('rotate')).toEqual(['z-newer', 'a-older']);
   });
 
+  it('by id when the time is equal too', async () => {
+    seed(
+      { id: 'b-second', userMessage: 'rotate the keys' },
+      { id: 'a-first', userMessage: 'rotate the keys' },
+    );
+
+    expect(await searchIds('rotate')).toEqual(['a-first', 'b-second']);
+  });
+
   it('case and Polish diacritics don\'t matter', async () => {
     seed(
       { id: 'polish', userMessage: 'ŁÓDŹ księgowania' },
@@ -242,6 +251,39 @@ describe('text search: some of the words, best first (#127, #5)', () => {
 
       const lines = stderr.mock.calls.map(args => args.join(' '));
       expect(lines.filter(line => line.includes('searching by meaning only'))).toHaveLength(1);
+    });
+  });
+
+  describe('with a text index that can\'t be read', () => {
+    /** Without this table a MATCH fails, and the check on open doesn't notice. */
+    function unreadableIndex(): void {
+      seed({ id: 'row', userMessage: 'authentication' });
+      const db = initDatabase();
+      // Shadow tables are read-only to an ordinary connection.
+      db.unsafeMode(true);
+      db.exec('DROP TABLE text_index_idx');
+      db.close();
+    }
+
+    it('text mode says so, with SQLite\'s own message', async () => {
+      unreadableIndex();
+      const close = vi.spyOn(Database.prototype, 'close');
+
+      await expect(searchIds('authentication')).rejects.toThrow(
+        /text index can't be read \(database disk image is malformed\)/
+      );
+      expect(close).toHaveBeenCalledTimes(1);
+    });
+
+    it('both mode says so once and returns the vector results', async () => {
+      unreadableIndex();
+      const stderr = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+      expect(await searchIds('authentication', { mode: 'both' })).toEqual(['row']);
+
+      expect(stderr.mock.calls.map(args => args.join(' '))).toEqual([
+        expect.stringMatching(/can't be read \(database disk image is malformed\), searching by meaning only/),
+      ]);
     });
   });
 });

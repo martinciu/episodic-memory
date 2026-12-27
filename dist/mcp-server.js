@@ -25182,6 +25182,25 @@ function initDatabase() {
   return db;
 }
 
+// src/rank-fusion.ts
+var TEXT_WEIGHT = 1;
+var RANK_OFFSET = 60;
+var UNRANKED = Number.MAX_SAFE_INTEGER;
+function fuseByRank(vectorRows, textRows, textWeight = TEXT_WEIGHT) {
+  const fused = /* @__PURE__ */ new Map();
+  vectorRows.forEach((row, index) => {
+    const vectorRank = index + 1;
+    fused.set(row.id, { row, score: 1 / (RANK_OFFSET + vectorRank), vectorRank, textRank: UNRANKED });
+  });
+  textRows.forEach((row, index) => {
+    const entry = fused.get(row.id) ?? { row, score: 0, vectorRank: UNRANKED, textRank: UNRANKED };
+    entry.textRank = index + 1;
+    entry.score += textWeight / (RANK_OFFSET + entry.textRank);
+    fused.set(row.id, entry);
+  });
+  return [...fused.values()].sort((a, b2) => b2.score - a.score || a.row.is_sidechain - b2.row.is_sidechain || a.vectorRank - b2.vectorRank || a.textRank - b2.textRank).map((entry) => entry.row);
+}
+
 // src/embeddings.ts
 var MODEL_ID = "Xenova/bge-m3";
 var MODEL_DTYPE = "q8";
@@ -25438,32 +25457,32 @@ async function searchConversations(query, options = {}) {
       ...filterParams,
       SIDECHAIN_DISTANCE_PENALTY
     );
-    if (results.length > limit) {
+    if (mode === "vector") {
       results = results.slice(0, limit);
     }
   }
   if (mode === "text" || mode === "both") {
     let textResults = [];
-    if (hasTextIndex(db)) {
-      textResults = searchByWords(db, query, options, limit);
-    } else if (mode === "text") {
-      db.close();
-      throw new Error(
-        "Text search isn't available: the text index isn't built yet. Opening the database again tries to build it."
-      );
+    let unavailable;
+    let remedy = "";
+    if (!hasTextIndex(db)) {
+      unavailable = "the text index isn't built yet";
+      remedy = " Opening the database again tries to build it.";
     } else {
-      console.error("episodic-memory: the text index isn't built yet, searching by meaning only");
-    }
-    if (mode === "both") {
-      const seenIds = new Set(results.map((r) => r.id));
-      for (const textResult of textResults) {
-        if (!seenIds.has(textResult.id)) {
-          results.push(textResult);
-        }
+      try {
+        textResults = searchByWords(db, query, options, mode === "both" ? limit * 3 : limit);
+      } catch (error51) {
+        unavailable = `the text index can't be read (${error51 instanceof Error ? error51.message : error51})`;
       }
-    } else {
-      results = textResults;
     }
+    if (unavailable) {
+      if (mode === "text") {
+        db.close();
+        throw new Error(`Text search isn't available: ${unavailable}.${remedy}`);
+      }
+      console.error(`episodic-memory: ${unavailable}, searching by meaning only`);
+    }
+    results = mode === "both" ? fuseByRank(results, textResults).slice(0, limit) : textResults;
   }
   db.close();
   return results.map((row) => {

@@ -120,8 +120,12 @@ describe('vector search: filters apply before the nearest rows are picked', () =
       { id: 'vector-hit', angle: 1, project: 'wanted' },
       { id: 'text-hit', angle: 2, project: 'wanted', userMessage: 'needle' },
     ]);
+    // Without a vector, only its words can bring it.
+    const db = initDatabase();
+    db.prepare('DELETE FROM vec_exchanges WHERE id = ?').run('text-hit');
+    db.close();
 
-    expect(await searchIds({ mode: 'both', project: 'wanted', limit: 1 }, 'needle'))
+    expect(await searchIds({ mode: 'both', project: 'wanted', limit: 2 }, 'needle'))
       .toEqual(['vector-hit', 'text-hit']);
   });
 

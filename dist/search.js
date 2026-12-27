@@ -1,5 +1,6 @@
 import { initDatabase } from './db.js';
 import { buildTextQuery, hasTextIndex } from './text-index.js';
+import { fuseByRank } from './rank-fusion.js';
 import { initEmbeddings, generateQueryEmbedding } from './embeddings.js';
 import { isErroredSentinel } from './summary-sentinel.js';
 import fs from 'fs';
@@ -201,35 +202,35 @@ export async function searchConversations(query, options = {}) {
       ORDER BY (vec.distance + e.is_sidechain * ?) ASC
     `);
         results = stmt.all(Buffer.from(new Float32Array(queryEmbedding).buffer), k, ...filterParams, SIDECHAIN_DISTANCE_PENALTY);
-        if (results.length > limit) {
+        // `both` fuses all of them and cuts afterwards.
+        if (mode === 'vector') {
             results = results.slice(0, limit);
         }
     }
     if (mode === 'text' || mode === 'both') {
         let textResults = [];
-        if (hasTextIndex(db)) {
-            textResults = searchByWords(db, query, options, limit);
-        }
-        else if (mode === 'text') {
-            db.close();
-            throw new Error("Text search isn't available: the text index isn't built yet. " +
-                'Opening the database again tries to build it.');
+        let unavailable;
+        let remedy = '';
+        if (!hasTextIndex(db)) {
+            unavailable = "the text index isn't built yet";
+            remedy = ' Opening the database again tries to build it.';
         }
         else {
-            console.error("episodic-memory: the text index isn't built yet, searching by meaning only");
-        }
-        if (mode === 'both') {
-            // Merge and deduplicate by ID
-            const seenIds = new Set(results.map(r => r.id));
-            for (const textResult of textResults) {
-                if (!seenIds.has(textResult.id)) {
-                    results.push(textResult);
-                }
+            try {
+                textResults = searchByWords(db, query, options, mode === 'both' ? limit * 3 : limit);
+            }
+            catch (error) {
+                unavailable = `the text index can't be read (${error instanceof Error ? error.message : error})`;
             }
         }
-        else {
-            results = textResults;
+        if (unavailable) {
+            if (mode === 'text') {
+                db.close();
+                throw new Error(`Text search isn't available: ${unavailable}.${remedy}`);
+            }
+            console.error(`episodic-memory: ${unavailable}, searching by meaning only`);
         }
+        results = mode === 'both' ? fuseByRank(results, textResults).slice(0, limit) : textResults;
     }
     db.close();
     return results.map((row) => {

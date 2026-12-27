@@ -40,7 +40,7 @@ describe('search-agent template', () => {
   });
 
   it('tells the model to omit the match percentage for score-less sources instead of inventing one (#18)', () => {
-    // Text-LIKE hits in 'both'/'text' mode arrive without a similarity score;
+    // Word matches in 'both'/'text' mode arrive without a similarity score;
     // without this rule the template leaves no legal way to render them and
     // the model hallucinates a percentage. Both template copies must carry it.
     const agentCopyPath = path.join(__dirname, '..', 'agents', 'search-conversations.md');

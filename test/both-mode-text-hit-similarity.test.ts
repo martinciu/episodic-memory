@@ -7,7 +7,7 @@ import { searchConversations } from '../src/search.js';
 import { initEmbeddings, generateQueryEmbedding } from '../src/embeddings.js';
 import { ConversationExchange } from '../src/types.js';
 
-describe('both-mode search — text-LIKE hits carry no similarity (#18)', () => {
+describe('both-mode search — word matches carry no similarity (#18)', () => {
   let testDir: string;
   const originalDbPath = process.env.TEST_DB_PATH;
 
@@ -46,24 +46,25 @@ describe('both-mode search — text-LIKE hits carry no similarity (#18)', () => 
     db.close();
   }
 
-  it('returns undefined similarity for rows that arrive only via the text branch, real similarity for vector hits', async () => {
+  it('returns undefined similarity for rows found only by words, real similarity for vector hits', async () => {
     await initEmbeddings();
     const queryEmbedding = await generateQueryEmbedding('deployment pipeline');
     // Vector-near rows: identical to the query embedding (distance 0), text
-    // deliberately missing the query tokens so the text branch skips them.
+    // deliberately missing the query words. There are limit * 3 of them, as many as
+    // the vector list holds, so that the text hit stays out of it.
     const farEmbedding = queryEmbedding.map(v => -v);
-    for (const id of ['near-1', 'near-2', 'near-3']) {
+    for (let i = 1; i <= 9; i++) {
       seedExchange(
         {
-          id,
+          id: `near-${i}`,
           userMessage: 'Refactored the build scripts today.',
           assistantMessage: 'Looks good to me.',
         },
         queryEmbedding
       );
     }
-    // Vector-far row (negated query embedding → similarity -1, outside k=3),
-    // but its text contains every query token → arrives via the text branch only.
+    // Vector-far row (negated query embedding → similarity -1), but its text has
+    // every query word → found by its words only.
     seedExchange(
       {
         id: 'text-hit',
@@ -75,12 +76,13 @@ describe('both-mode search — text-LIKE hits carry no similarity (#18)', () => 
 
     const results = await searchConversations('deployment pipeline', { mode: 'both', limit: 3 });
 
+    expect(results).toHaveLength(3);
     const textHit = results.find(r => r.exchange.id === 'text-hit');
     expect(textHit).toBeDefined();
     expect(textHit!.similarity).toBeUndefined();
 
     const vectorHits = results.filter(r => r.exchange.id !== 'text-hit');
-    expect(vectorHits).toHaveLength(3);
+    expect(vectorHits).toHaveLength(2);
     for (const hit of vectorHits) {
       expect(typeof hit.similarity).toBe('number');
     }

@@ -1,6 +1,7 @@
 import Database from 'better-sqlite3';
 import { initDatabase } from './db.js';
 import { buildTextQuery, hasTextIndex } from './text-index.js';
+import { fuseByRank } from './rank-fusion.js';
 import { initEmbeddings, generateQueryEmbedding } from './embeddings.js';
 import { SearchResult, ConversationExchange, MultiConceptResult } from './types.js';
 import { isErroredSentinel } from './summary-sentinel.js';
@@ -237,36 +238,36 @@ export async function searchConversations(
       ...filterParams,
       SIDECHAIN_DISTANCE_PENALTY
     );
-    if (results.length > limit) {
+    // `both` fuses all of them and cuts afterwards.
+    if (mode === 'vector') {
       results = results.slice(0, limit);
     }
   }
 
   if (mode === 'text' || mode === 'both') {
     let textResults: any[] = [];
-    if (hasTextIndex(db)) {
-      textResults = searchByWords(db, query, options, limit);
-    } else if (mode === 'text') {
-      db.close();
-      throw new Error(
-        "Text search isn't available: the text index isn't built yet. " +
-        'Opening the database again tries to build it.'
-      );
+    let unavailable: string | undefined;
+    let remedy = '';
+    if (!hasTextIndex(db)) {
+      unavailable = "the text index isn't built yet";
+      remedy = ' Opening the database again tries to build it.';
     } else {
-      console.error("episodic-memory: the text index isn't built yet, searching by meaning only");
+      try {
+        textResults = searchByWords(db, query, options, mode === 'both' ? limit * 3 : limit);
+      } catch (error) {
+        unavailable = `the text index can't be read (${error instanceof Error ? error.message : error})`;
+      }
     }
 
-    if (mode === 'both') {
-      // Merge and deduplicate by ID
-      const seenIds = new Set(results.map(r => r.id));
-      for (const textResult of textResults) {
-        if (!seenIds.has(textResult.id)) {
-          results.push(textResult);
-        }
+    if (unavailable) {
+      if (mode === 'text') {
+        db.close();
+        throw new Error(`Text search isn't available: ${unavailable}.${remedy}`);
       }
-    } else {
-      results = textResults;
+      console.error(`episodic-memory: ${unavailable}, searching by meaning only`);
     }
+
+    results = mode === 'both' ? fuseByRank(results, textResults).slice(0, limit) : textResults;
   }
 
   db.close();
