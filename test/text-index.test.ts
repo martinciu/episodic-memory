@@ -1,0 +1,344 @@
+import { describe, it, expect, beforeEach, afterEach, vi, type MockInstance } from 'vitest';
+import { mkdtempSync, rmSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
+import { spawn } from 'child_process';
+import Database from 'better-sqlite3';
+import { initDatabase, insertExchange, deleteExchange } from '../src/db.js';
+import { dropTextIndex, foldForIndex, hasTextIndex } from '../src/text-index.js';
+import { pruneProjects } from '../src/prune.js';
+import { EMBEDDING_DIM } from '../src/embedding-migration.js';
+
+const TRIGGERS = [
+  'text_index_after_delete',
+  'text_index_after_insert',
+  'text_index_after_update',
+  'text_index_before_insert',
+];
+
+const count = (db: Database.Database, table: string) =>
+  (db.prepare(`SELECT count(*) AS n FROM ${table}`).get() as { n: number }).n;
+
+/** Every exchange has exactly one entry, and nothing else has one. */
+function expectInSync(db: Database.Database) {
+  expect(count(db, 'text_index_rows')).toBe(count(db, 'exchanges'));
+  expect(count(db, 'text_index')).toBe(count(db, 'exchanges'));
+}
+
+/** Ids of the exchanges whose text matches an FTS5 expression. */
+const matching = (db: Database.Database, expression: string) =>
+  (db.prepare(`SELECT r.exchange_id AS id FROM text_index
+     JOIN text_index_rows r ON r.entry = text_index.rowid
+     WHERE text_index MATCH ? ORDER BY id`).all(expression) as { id: string }[]).map(r => r.id);
+
+const triggers = (db: Database.Database) =>
+  (db.prepare(`SELECT name FROM sqlite_master WHERE type = 'trigger' ORDER BY name`).all() as { name: string }[])
+    .map(r => r.name);
+
+const entries = (db: Database.Database) => db.prepare('SELECT * FROM text_index_rows ORDER BY entry').all();
+
+function insert(
+  db: Database.Database,
+  id: string,
+  userMessage: string,
+  assistantMessage = 'reply',
+  project = 'proj'
+): void {
+  insertExchange(
+    db,
+    {
+      id,
+      project,
+      timestamp: '2026-01-01T00:00:00.000Z',
+      userMessage,
+      assistantMessage,
+      archivePath: `/archive/${project}/${id}.jsonl`,
+      lineStart: 1,
+      lineEnd: 2,
+    },
+    new Array(EMBEDDING_DIM).fill(0)
+  );
+}
+
+/** The insert an older plugin version makes, with no function or setting of ours. */
+const PLAIN_INSERT = `
+  INSERT OR REPLACE INTO exchanges
+  (id, project, timestamp, user_message, assistant_message, archive_path, line_start, line_end)
+  VALUES (?, 'proj', '2026-01-01T00:00:00.000Z', ?, ?, '/archive/proj/a.jsonl', 1, 2)`;
+
+let testDir: string;
+let dbPath: string;
+let stderr: MockInstance;
+
+beforeEach(() => {
+  testDir = mkdtempSync(join(tmpdir(), 'episodic-memory-text-index-'));
+  dbPath = join(testDir, 'test.db');
+  process.env.TEST_DB_PATH = dbPath;
+  stderr = vi.spyOn(console, 'error').mockImplementation(() => {});
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  delete process.env.TEST_DB_PATH;
+  rmSync(testDir, { recursive: true, force: true });
+});
+
+/** The lines written to stderr since the last call. */
+function stderrLines(): string[] {
+  const lines = stderr.mock.calls.map(args => args.join(' '));
+  stderr.mockClear();
+  return lines;
+}
+
+describe('text index: kept current by triggers', () => {
+  let db: Database.Database;
+
+  beforeEach(() => {
+    db = initDatabase();
+  });
+
+  afterEach(() => {
+    db.close();
+  });
+
+  it('indexes an inserted exchange', () => {
+    insert(db, 'a', 'alpha', 'beta');
+
+    expect(matching(db, 'alpha')).toEqual(['a']);
+    expect(matching(db, 'beta')).toEqual(['a']);
+    expectInSync(db);
+  });
+
+  it('replaces the entry of a replaced exchange', () => {
+    insert(db, 'a', 'oldword');
+    insert(db, 'a', 'newword');
+
+    expect(matching(db, 'oldword')).toEqual([]);
+    expect(matching(db, 'newword')).toEqual(['a']);
+    expectInSync(db);
+  });
+
+  it('removes the entry of a deleted exchange', () => {
+    insert(db, 'a', 'alpha');
+    insert(db, 'b', 'gamma', 'reply', 'pruned');
+    insert(db, 'c', 'delta');
+
+    deleteExchange(db, 'a');
+    pruneProjects(db, ['pruned']);
+
+    expect(matching(db, 'alpha')).toEqual([]);
+    expect(matching(db, 'gamma')).toEqual([]);
+    expect(matching(db, 'delta')).toEqual(['c']);
+    expectInSync(db);
+  });
+
+  it('follows an UPDATE of either message', () => {
+    insert(db, 'a', 'alpha', 'beta');
+
+    db.prepare(`UPDATE exchanges SET user_message = 'gamma' WHERE id = 'a'`).run();
+    expect(matching(db, 'alpha')).toEqual([]);
+    expect(matching(db, 'gamma')).toEqual(['a']);
+    expect(matching(db, 'beta')).toEqual(['a']);
+
+    db.prepare(`UPDATE exchanges SET assistant_message = 'delta' WHERE id = 'a'`).run();
+    expect(matching(db, 'beta')).toEqual([]);
+    expect(matching(db, 'delta')).toEqual(['a']);
+    expect(matching(db, 'gamma')).toEqual(['a']);
+    expectInSync(db);
+  });
+
+  it('survives VACUUM after deletes', () => {
+    for (let i = 0; i < 50; i++) insert(db, `x${i}`, `word${i}`);
+    for (let i = 0; i < 10; i++) deleteExchange(db, `x${i}`);
+
+    db.exec('VACUUM');
+
+    expect(matching(db, 'word30')).toEqual(['x30']);
+    expectInSync(db);
+  });
+
+  it('finds Polish words without their diacritics', () => {
+    insert(db, 'a', 'Łódź, księgowania i złoty');
+
+    expect(matching(db, 'lodz')).toEqual(['a']);
+    expect(matching(db, 'ksiegowania')).toEqual(['a']);
+    expect(matching(db, 'zloty')).toEqual(['a']);
+    // The query side folds ł the same way.
+    expect(matching(db, foldForIndex('Łódź złoty'))).toEqual(['a']);
+  });
+});
+
+describe('text index: built and repaired on open', () => {
+  /** A database with three exchanges, as a plugin version without the index left it. */
+  function olderDatabase(): void {
+    const db = initDatabase();
+    insert(db, 'a', 'alpha');
+    insert(db, 'b', 'beta', 'złoty');
+    insert(db, 'c', 'gamma');
+    dropTextIndex(db);
+    expect(hasTextIndex(db)).toBe(false);
+    expect(triggers(db)).toEqual([]);
+    db.close();
+    stderrLines();
+  }
+
+  it('fills the index of an older database on open', () => {
+    olderDatabase();
+
+    const db = initDatabase();
+
+    expect(hasTextIndex(db)).toBe(true);
+    expectInSync(db);
+    expect(matching(db, 'alpha')).toEqual(['a']);
+    expect(matching(db, 'zloty')).toEqual(['b']);
+    expect(matching(db, 'gamma')).toEqual(['c']);
+    expect(stderrLines()).toEqual([expect.stringMatching(/^episodic-memory: built .*\b3 exchange/)]);
+    db.close();
+  });
+
+  it('a second open changes nothing', () => {
+    let db = initDatabase();
+    insert(db, 'a', 'alpha');
+    insert(db, 'b', 'beta');
+    insert(db, 'c', '', '');
+    // Leaves a gap in the numbering, which a rebuild would close.
+    deleteExchange(db, 'a');
+    const before = entries(db);
+    db.close();
+
+    db = initDatabase();
+
+    expect(entries(db)).toEqual(before);
+    // Including the first build, on the empty database.
+    expect(stderrLines()).toEqual([]);
+    db.close();
+  });
+
+  it('rebuilds when an entry is missing', () => {
+    let db = initDatabase();
+    insert(db, 'a', 'alpha');
+    insert(db, 'b', 'beta');
+    db.prepare(`DELETE FROM text_index_rows WHERE exchange_id = 'a'`).run();
+    db.close();
+
+    db = initDatabase();
+
+    expectInSync(db);
+    expect(matching(db, 'alpha')).toEqual(['a']);
+    expect(stderrLines()).toEqual([expect.stringMatching(/^episodic-memory: rebuilt .*\b2 exchange/)]);
+    db.close();
+  });
+
+  it('rebuilds when a trigger is missing', () => {
+    let db = initDatabase();
+    insert(db, 'a', 'alpha');
+    // The counts stay equal without this trigger: only looking for it can notice.
+    db.exec('DROP TRIGGER text_index_after_update');
+    db.prepare(`UPDATE exchanges SET user_message = 'gamma' WHERE id = 'a'`).run();
+    db.close();
+
+    db = initDatabase();
+
+    expect(triggers(db)).toEqual(TRIGGERS);
+    expect(matching(db, 'gamma')).toEqual(['a']);
+    expectInSync(db);
+    expect(stderrLines()).toEqual([expect.stringMatching(/^episodic-memory: rebuilt .*\b1 exchange/)]);
+    db.close();
+  });
+
+  it('an older plugin version keeps it current', () => {
+    initDatabase().close();
+    const db = new Database(dbPath);
+
+    db.prepare(PLAIN_INSERT).run('a', 'oldword', 'reply');
+    db.prepare(PLAIN_INSERT).run('a', 'newword', 'reply');
+
+    expectInSync(db);
+    expect(matching(db, 'oldword')).toEqual([]);
+    expect(matching(db, 'newword')).toEqual(['a']);
+    db.close();
+  });
+});
+
+describe('text index: a build that fails', () => {
+  /** A view where a table belongs: the build can't drop it, so it fails. */
+  function unbuildableDatabase(): void {
+    const db = initDatabase();
+    dropTextIndex(db);
+    db.exec('CREATE VIEW text_index_rows AS SELECT 1 AS entry');
+    db.close();
+    stderrLines();
+  }
+
+  it('a failed build leaves the database usable', () => {
+    unbuildableDatabase();
+
+    const db = initDatabase();
+
+    expect(stderrLines()).toEqual([
+      expect.stringMatching(/^episodic-memory: .*next time the database is opened/),
+    ]);
+    expect(hasTextIndex(db)).toBe(false);
+    expect(db.inTransaction).toBe(false);
+    insert(db, 'a', 'alpha');
+    expect(count(db, 'exchanges')).toBe(1);
+    db.close();
+  });
+
+  it('the busy timeout is 5000 after opening', () => {
+    const built = initDatabase();
+    expect(built.pragma('busy_timeout', { simple: true })).toBe(5000);
+    built.close();
+
+    unbuildableDatabase();
+
+    const failed = initDatabase();
+    expect(failed.pragma('busy_timeout', { simple: true })).toBe(5000);
+    failed.close();
+  });
+});
+
+describe('text index: two processes', () => {
+  const DB_MODULE = new URL('../dist/db.js', import.meta.url).href;
+
+  function openInChild(): Promise<{ code: number | null; stderr: string }> {
+    const script = `const { initDatabase } = await import(${JSON.stringify(DB_MODULE)}); initDatabase().close();`;
+    return new Promise((resolve, reject) => {
+      const child = spawn(process.execPath, ['--input-type=module', '-e', script], {
+        stdio: ['ignore', 'ignore', 'pipe'],
+      });
+      let output = '';
+      child.stderr.on('data', chunk => { output += chunk; });
+      child.on('error', reject);
+      child.on('close', code => resolve({ code, stderr: output }));
+    });
+  }
+
+  it('two processes can open an older database at once', async () => {
+    const db = initDatabase();
+    const row = db.prepare(PLAIN_INSERT);
+    // Long enough replies that the build takes a while and the two opens overlap.
+    db.transaction(() => {
+      for (let i = 0; i < 3000; i++) {
+        const reply = Array.from({ length: 200 }, (_, j) => `word${(i * 7 + j) % 5000}`).join(' ');
+        row.run(`x${i}`, `question ${i}`, reply);
+      }
+    })();
+    dropTextIndex(db);
+    db.close();
+
+    const results = await Promise.all([openInChild(), openInChild()]);
+
+    for (const result of results) {
+      expect(result.code, result.stderr).toBe(0);
+      expect(result.stderr).not.toContain('locked');
+    }
+    // One of them built it; the other waited or came later and left it alone.
+    const output = results.map(result => result.stderr).join('');
+    expect(output.match(/built the text index over 3000 exchange/g)).toHaveLength(1);
+    // Read without initDatabase(), which would repair the index before the assertion sees it.
+    const check = new Database(dbPath, { readonly: true });
+    expectInSync(check);
+    check.close();
+  });
+});

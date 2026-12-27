@@ -5,6 +5,7 @@ import * as sqliteVec from 'sqlite-vec';
 import { getDbPath, getArchiveDir, archiveFolders } from './paths.js';
 import { EMBEDDING_VERSION, EMBEDDING_DIM } from './embedding-migration.js';
 import { truncateForIndex } from './message-size.js';
+import { ensureTextIndex } from './text-index.js';
 export function migrateSchema(db) {
     const columns = db.prepare(`SELECT name FROM pragma_table_info('exchanges')`).all();
     const columnNames = new Set(columns.map(c => c.name));
@@ -263,6 +264,7 @@ export function initDatabase() {
     CREATE INDEX IF NOT EXISTS idx_tool_exchange ON tool_calls(exchange_id)
   `);
     correctSubagentProjects(db);
+    ensureTextIndex(db);
     return db;
 }
 export function insertExchange(db, exchange, embedding, toolNames) {

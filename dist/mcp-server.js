@@ -24851,6 +24851,91 @@ var EMBEDDING_DIM = 1024;
 // src/message-size.ts
 var DEFAULT_MAX_MESSAGE_BYTES = 256 * 1024;
 
+// src/text-index.ts
+var TABLES = ["text_index", "text_index_rows"];
+var folded = (column) => `replace(replace(${column}, '\u0142', 'l'), '\u0141', 'L')`;
+var removeEntry = (id) => `
+  DELETE FROM text_index WHERE rowid IN (SELECT entry FROM text_index_rows WHERE exchange_id = ${id});
+  DELETE FROM text_index_rows WHERE exchange_id = ${id};`;
+var ADD_ENTRY = `
+  INSERT INTO text_index_rows (exchange_id) VALUES (new.id);
+  INSERT INTO text_index (rowid, user_message, assistant_message)
+  SELECT entry, ${folded("new.user_message")}, ${folded("new.assistant_message")}
+  FROM text_index_rows WHERE exchange_id = new.id;`;
+var TRIGGERS = {
+  // A REPLACE doesn't fire delete triggers, so the entry of a replaced row has to go here.
+  text_index_before_insert: `BEFORE INSERT ON exchanges BEGIN ${removeEntry("new.id")} END`,
+  text_index_after_insert: `AFTER INSERT ON exchanges BEGIN ${ADD_ENTRY} END`,
+  text_index_after_delete: `AFTER DELETE ON exchanges BEGIN ${removeEntry("old.id")} END`,
+  text_index_after_update: `AFTER UPDATE OF user_message, assistant_message ON exchanges BEGIN ${removeEntry("old.id")} ${ADD_ENTRY} END`
+};
+function countInSchema(db, tables, triggers = []) {
+  const list = (names) => names.map((name) => `'${name}'`).join(", ");
+  const row = db.prepare(
+    `SELECT count(*) AS n FROM sqlite_master
+     WHERE (type = 'table' AND name IN (${list(tables)}))
+        OR (type = 'trigger' AND name IN (${list(triggers)}))`
+  ).get();
+  return row.n;
+}
+function indexState(db) {
+  const triggers = Object.keys(TRIGGERS);
+  const found = countInSchema(db, TABLES, triggers);
+  if (found === 0) return "missing";
+  if (found < TABLES.length + triggers.length) return "damaged";
+  const counts = db.prepare(
+    `SELECT (SELECT count(*) FROM exchanges) AS exchanges,
+            (SELECT count(*) FROM text_index_rows) AS mapped,
+            (SELECT count(*) FROM text_index) AS entries`
+  ).get();
+  return counts.mapped === counts.exchanges && counts.entries === counts.exchanges ? "current" : "damaged";
+}
+function buildTextIndex(db) {
+  db.exec(`
+    CREATE TABLE text_index_rows (entry INTEGER PRIMARY KEY, exchange_id TEXT NOT NULL UNIQUE);
+    CREATE VIRTUAL TABLE text_index USING fts5(
+      user_message, assistant_message,
+      content='', contentless_delete=1, tokenize="unicode61 remove_diacritics 2"
+    );
+  `);
+  for (const [name, body] of Object.entries(TRIGGERS)) {
+    db.exec(`CREATE TRIGGER ${name} ${body}`);
+  }
+  const { changes } = db.prepare("INSERT INTO text_index_rows (exchange_id) SELECT id FROM exchanges").run();
+  db.exec(`
+    INSERT INTO text_index (rowid, user_message, assistant_message)
+    SELECT r.entry, ${folded("e.user_message")}, ${folded("e.assistant_message")}
+    FROM text_index_rows r CROSS JOIN exchanges e ON e.id = r.exchange_id
+    ORDER BY r.entry
+  `);
+  return changes;
+}
+function dropTextIndex(db) {
+  for (const name of Object.keys(TRIGGERS)) db.exec(`DROP TRIGGER IF EXISTS ${name}`);
+  for (const name of TABLES) db.exec(`DROP TABLE IF EXISTS ${name}`);
+}
+function ensureTextIndex(db) {
+  try {
+    if (indexState(db) === "current") return;
+    db.pragma("busy_timeout = 60000");
+    const report = db.transaction(() => {
+      const state = indexState(db);
+      if (state === "current") return null;
+      dropTextIndex(db);
+      const exchanges = buildTextIndex(db);
+      if (state === "damaged") return `rebuilt the text index over ${exchanges} exchange(s)`;
+      return exchanges > 0 ? `built the text index over ${exchanges} exchange(s)` : null;
+    }).immediate();
+    if (report) console.error(`episodic-memory: ${report}`);
+  } catch (error51) {
+    console.error(
+      `episodic-memory: could not build the text index, will try again the next time the database is opened: ${error51 instanceof Error ? error51.message : error51}`
+    );
+  } finally {
+    db.pragma("busy_timeout = 5000");
+  }
+}
+
 // src/db.ts
 function migrateSchema(db) {
   const columns = db.prepare(`SELECT name FROM pragma_table_info('exchanges')`).all();
@@ -25056,6 +25141,7 @@ function initDatabase() {
     CREATE INDEX IF NOT EXISTS idx_tool_exchange ON tool_calls(exchange_id)
   `);
   correctSubagentProjects(db);
+  ensureTextIndex(db);
   return db;
 }
 
