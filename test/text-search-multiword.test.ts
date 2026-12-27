@@ -132,6 +132,8 @@ describe('text search: some of the words, best first (#127, #5)', () => {
     );
 
     expect(await searchIds('rotate')).toEqual(['z-newer', 'a-older']);
+    // It also decides which of them survives the cut.
+    expect(await searchIds('rotate', { limit: 1 })).toEqual(['z-newer']);
   });
 
   it('by id when the time is equal too', async () => {
@@ -157,6 +159,7 @@ describe('text search: some of the words, best first (#127, #5)', () => {
   });
 
   it('a decomposed query finds composed text, and the other way round', async () => {
+    // The compound phrase finds these rows even without NFC; test/text-query.test.ts covers NFC itself.
     seed(
       { id: 'composed', userMessage: 'księgowania'.normalize('NFC') },
       { id: 'decomposed', userMessage: 'żółte'.normalize('NFD') },

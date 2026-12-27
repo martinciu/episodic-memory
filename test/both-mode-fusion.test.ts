@@ -19,6 +19,7 @@ interface Row {
   /** Angle to the query vector in radians: the larger, the farther away. */
   angle: number;
   userMessage?: string;
+  isSidechain?: boolean;
 }
 
 /** Near the query by meaning, without the word the tests look for. */
@@ -48,7 +49,7 @@ afterEach(() => {
 
 function seed(rows: Row[]): void {
   const db = initDatabase();
-  for (const { id, angle, userMessage = 'question' } of rows) {
+  for (const { id, angle, userMessage = 'question', isSidechain } of rows) {
     const embedding = new Array(EMBEDDING_DIM).fill(0);
     embedding[0] = Math.cos(angle);
     embedding[1] = Math.sin(angle);
@@ -61,6 +62,7 @@ function seed(rows: Row[]): void {
       archivePath: join(testDir, 'archive', `${id}.jsonl`),
       lineStart: 1,
       lineEnd: 2,
+      isSidechain,
     }, embedding);
   }
   db.close();
@@ -112,6 +114,27 @@ describe('both mode: the two lists fused by rank', () => {
     const found = results.find(result => result.exchange.id === 'word-1');
     expect(found).toBeDefined();
     expect(found!.similarity).toBeUndefined();
+  });
+
+  it('is the mode of a search that names none', async () => {
+    seed([...nearRows(2), ...wordRows(1)]);
+    dropVectors('word-1');
+
+    const results = await searchConversations('needle', { limit: 3 });
+
+    // Only its words can bring this row.
+    expect(results.map(result => result.exchange.id)).toContain('word-1');
+  });
+
+  it('puts the main thread before a sidechain with the same text', async () => {
+    // Without their penalties both lists would put the sidechain first: it is a hair closer by
+    // meaning, and of two equal word scores the id that sorts first wins.
+    seed([
+      { id: 'a-side', angle: 0.1, userMessage: 'needle', isSidechain: true },
+      { id: 'b-main', angle: 0.11, userMessage: 'needle' },
+    ]);
+
+    expect(await searchIds()).toEqual(['b-main', 'a-side']);
   });
 
   it('the same search returns the same order twice, the vector row first on equal scores', async () => {

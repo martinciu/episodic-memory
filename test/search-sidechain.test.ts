@@ -197,6 +197,29 @@ describe('search sidechain visibility', () => {
     expect(results.map(r => r.exchange.isSidechain)).toEqual([true, false]);
   });
 
+  it('keeps the main thread ahead of a sidechain that scores only a little better (text)', async () => {
+    const unrelated = ['tmux status line', 'font ligatures', 'cron mail', 'dns cache', 'shell prompt'];
+    const topic = 'quorum lease fencing';
+    await seed('proj', {
+      // A near-tie: the same query words the same number of times, and two more words in the
+      // main row, so bm25 rates the sidechain row about 6% better. Less than the penalty of 10%.
+      'main.jsonl': makeExchangeLines({
+        seq: 1, sessionId: 's-main', isSidechain: false, topic,
+        userText: `Question about ${topic} once more`,
+      }),
+      'sub.jsonl': makeExchangeLines({ seq: 2, sessionId: 's-sub', isSidechain: true, topic }),
+      // bm25 weighs a word that most rows have at almost nothing.
+      ...Object.fromEntries(unrelated.map((other, i) => [
+        `other-${i}.jsonl`,
+        makeExchangeLines({ seq: 3 + i, sessionId: `s-other-${i}`, isSidechain: false, topic: other }),
+      ])),
+    });
+
+    const results = await searchConversations(topic, { mode: 'text', limit: 10 });
+
+    expect(results.map(r => r.exchange.isSidechain)).toEqual([false, true]);
+  });
+
   it('returns both main-thread and sidechain rows by default', async () => {
     await seed('proj', {
       'main.jsonl': makeExchangeLines({ seq: 1, sessionId: 's-main', isSidechain: false, topic: 'retry backoff jitter' }),

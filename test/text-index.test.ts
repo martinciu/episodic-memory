@@ -23,8 +23,11 @@ const count = (db: Database.Database, table: string) =>
 
 /** Every exchange has exactly one entry, and nothing else has one. */
 function expectInSync(db: Database.Database) {
-  expect(count(db, 'text_index_rows')).toBe(count(db, 'exchanges'));
-  expect(count(db, 'text_index')).toBe(count(db, 'exchanges'));
+  const column = (sql: string) => db.prepare(sql).pluck().all();
+  expect(column('SELECT exchange_id FROM text_index_rows ORDER BY exchange_id'))
+    .toEqual(column('SELECT id FROM exchanges ORDER BY id'));
+  expect(column('SELECT rowid FROM text_index ORDER BY rowid'))
+    .toEqual(column('SELECT entry FROM text_index_rows ORDER BY entry'));
 }
 
 /** Ids of the exchanges whose text matches an FTS5 expression. */
@@ -113,6 +116,8 @@ describe('text index: kept current by triggers', () => {
 
   it('replaces the entry of a replaced exchange', () => {
     insert(db, 'a', 'oldword');
+    // Without a later row the new entry takes the old number, and a leftover under it can't be seen.
+    insert(db, 'b', 'beta');
     insert(db, 'a', 'newword');
 
     expect(matching(db, 'oldword')).toEqual([]);
@@ -160,7 +165,20 @@ describe('text index: kept current by triggers', () => {
     expectInSync(db);
   });
 
+  it('leaves the entry alone when no indexed column changes', () => {
+    insert(db, 'a', 'alpha');
+    // With a later row, an entry removed and added again would get another number.
+    insert(db, 'b', 'beta');
+    const before = entries(db);
+
+    db.prepare(`UPDATE exchanges SET project = 'other' WHERE id = 'a'`).run();
+
+    expect(entries(db)).toEqual(before);
+  });
+
   it('survives VACUUM after deletes', () => {
+    // VACUUM doesn't renumber the rowids of exchanges in the bundled SQLite, so this can't
+    // fail for its reason here: SQLite only documents that it may.
     for (let i = 0; i < 50; i++) insert(db, `x${i}`, `word${i}`);
     for (let i = 0; i < 10; i++) deleteExchange(db, `x${i}`);
 
@@ -171,11 +189,13 @@ describe('text index: kept current by triggers', () => {
   });
 
   it('finds Polish words without their diacritics', () => {
-    insert(db, 'a', 'Łódź, księgowania i złoty');
+    insert(db, 'a', 'Łódź, księgowania i złoty', 'Wrocław');
 
     expect(matching(db, 'lodz')).toEqual(['a']);
     expect(matching(db, 'ksiegowania')).toEqual(['a']);
     expect(matching(db, 'zloty')).toEqual(['a']);
+    // Each column is folded on its own.
+    expect(matching(db, 'wroclaw')).toEqual(['a']);
     // The query side folds ł the same way.
     expect(matching(db, foldForIndex('Łódź złoty'))).toEqual(['a']);
   });
@@ -187,7 +207,7 @@ describe('text index: built and repaired on open', () => {
     const db = initDatabase();
     insert(db, 'a', 'alpha');
     insert(db, 'b', 'beta', 'złoty');
-    insert(db, 'c', 'gamma');
+    insert(db, 'c', 'gamma Wrocław');
     dropTextIndex(db);
     expect(hasTextIndex(db)).toBe(false);
     expect(triggers(db)).toEqual([]);
@@ -205,6 +225,7 @@ describe('text index: built and repaired on open', () => {
     expect(matching(db, 'alpha')).toEqual(['a']);
     expect(matching(db, 'zloty')).toEqual(['b']);
     expect(matching(db, 'gamma')).toEqual(['c']);
+    expect(matching(db, 'wroclaw')).toEqual(['c']);
     expect(stderrLines()).toEqual([expect.stringMatching(/^episodic-memory: built .*\b3 exchange/)]);
     db.close();
   });
@@ -239,6 +260,21 @@ describe('text index: built and repaired on open', () => {
     expectInSync(db);
     expect(matching(db, 'alpha')).toEqual(['a']);
     expect(stderrLines()).toEqual([expect.stringMatching(/^episodic-memory: rebuilt .*\b2 exchange/)]);
+    db.close();
+  });
+
+  it('rebuilds when there is an entry too many', () => {
+    let db = initDatabase();
+    insert(db, 'a', 'alpha');
+    // The mapping is right: only counting the entries themselves can notice.
+    db.prepare(`INSERT INTO text_index (rowid, user_message, assistant_message) VALUES (999, 'stale', '')`).run();
+    db.close();
+
+    db = initDatabase();
+
+    expectInSync(db);
+    expect(matching(db, 'alpha')).toEqual(['a']);
+    expect(stderrLines()).toEqual([expect.stringMatching(/^episodic-memory: rebuilt .*\b1 exchange/)]);
     db.close();
   });
 
@@ -394,6 +430,21 @@ describe('text index: a build that fails', () => {
     db.close();
   });
 
+  it('a first build that fails halfway leaves nothing behind', () => {
+    let db = initDatabase();
+    dropTextIndex(db);
+    // The index can't map a row without an id, so the build fails after it made the tables.
+    db.prepare(PLAIN_INSERT).run(null, 'nameless', 'reply');
+    db.close();
+    stderrLines();
+
+    db = initDatabase();
+
+    expect(stderrLines()).toEqual([expect.stringMatching(/could not build .*NOT NULL/)]);
+    expect(db.prepare(`SELECT name FROM sqlite_master WHERE name GLOB 'text_index*'`).all()).toEqual([]);
+    db.close();
+  });
+
   /** Without this table FTS5 can't open the index, not even to drop it. */
   function undroppableIndex(): void {
     const db = initDatabase();
@@ -449,6 +500,8 @@ describe('text index: a build that fails', () => {
 });
 
 describe('text index: two processes', () => {
+  // The children import the built code: run `npm run build` after a change in src/,
+  // or this tests the old code.
   const DB_MODULE = new URL('../dist/db.js', import.meta.url).href;
 
   function openInChild(): Promise<{ code: number | null; stderr: string }> {

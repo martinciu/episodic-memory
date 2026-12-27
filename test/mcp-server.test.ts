@@ -117,7 +117,7 @@ describe('MCP search tool', () => {
     });
     // A client sees only the listed schema, never the descriptions on the zod one.
     expect(searchTool?.inputSchema?.properties?.mode).toMatchObject({
-      description: expect.stringContaining('"both"'),
+      description: expect.stringContaining('merged by rank'),
     });
   });
 
