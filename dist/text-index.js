@@ -10,8 +10,6 @@ const folded = (column) => `replace(replace(${column}, 'ł', 'l'), 'Ł', 'L')`;
 export function foldForIndex(text) {
     return text.replaceAll('ł', 'l').replaceAll('Ł', 'L');
 }
-/** Whether a word also finds the words that begin as it does. The measurement flips this line. */
-export const MATCH_WORD_BEGINNINGS = true;
 // The runs unicode61 keeps together: letters, digits and private-use characters.
 const TERM = /[\p{L}\p{N}\p{Co}]+/gu;
 // A pasted paragraph as the query would otherwise take seconds. The compound names of a query
@@ -23,7 +21,7 @@ const quoted = (text) => `"${text.replaceAll('"', '""')}"`;
  * and rarer ones first. All of it is quoted, so nothing in a query is read as FTS5 syntax.
  * null when the query has no terms.
  */
-export function buildTextQuery(query, wordBeginnings = MATCH_WORD_BEGINNINGS) {
+export function buildTextQuery(query) {
     const text = foldForIndex(query.normalize('NFC').toLowerCase());
     const terms = new Set([...new Set(text.match(TERM))].slice(0, MAX_QUERY_TERMS));
     if (terms.size === 0)
@@ -33,7 +31,7 @@ export function buildTextQuery(query, wordBeginnings = MATCH_WORD_BEGINNINGS) {
         alternatives.add(quoted(term));
         const characters = [...term];
         // Without its ending, to find the word's other forms too.
-        if (wordBeginnings && characters.length >= 5 && !/\p{N}/u.test(term)) {
+        if (characters.length >= 5 && !/\p{N}/u.test(term)) {
             alternatives.add(`${quoted(characters.slice(0, Math.max(4, characters.length - 2)).join(''))}*`);
         }
     }

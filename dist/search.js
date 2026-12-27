@@ -211,6 +211,7 @@ export async function searchConversations(query, options = {}) {
         let textResults = [];
         let unavailable;
         let remedy = '';
+        let cause;
         if (!hasTextIndex(db)) {
             unavailable = "the text index isn't built yet";
             remedy = ' Opening the database again tries to build it.';
@@ -220,13 +221,14 @@ export async function searchConversations(query, options = {}) {
                 textResults = searchByWords(db, query, options, mode === 'both' ? limit * 3 : limit);
             }
             catch (error) {
+                cause = error;
                 unavailable = `the text index can't be read (${error instanceof Error ? error.message : error})`;
             }
         }
         if (unavailable) {
             if (mode === 'text') {
                 db.close();
-                throw new Error(`Text search isn't available: ${unavailable}.${remedy}`);
+                throw new Error(`Text search isn't available: ${unavailable}.${remedy}`, { cause });
             }
             console.error(`episodic-memory: ${unavailable}, searching by meaning only`);
         }

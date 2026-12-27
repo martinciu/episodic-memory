@@ -66,6 +66,13 @@ function seed(rows: Row[]): void {
   db.close();
 }
 
+/** As after the vector table was rebuilt, before the rows are embedded again. */
+function dropVectors(...ids: string[]): void {
+  const db = initDatabase();
+  for (const id of ids) db.prepare('DELETE FROM vec_exchanges WHERE id = ?').run(id);
+  db.close();
+}
+
 const search = (options: SearchOptions = {}, query = 'needle') =>
   searchConversations(query, { mode: 'both', ...options });
 
@@ -98,9 +105,7 @@ describe('both mode: the two lists fused by rank', () => {
 
   it('a row without a vector is found by its words', async () => {
     seed([...nearRows(2), ...wordRows(1)]);
-    const db = initDatabase();
-    db.prepare('DELETE FROM vec_exchanges WHERE id = ?').run('word-1');
-    db.close();
+    dropVectors('word-1');
 
     const results = await search({ limit: 3 });
 
@@ -109,15 +114,15 @@ describe('both mode: the two lists fused by rank', () => {
     expect(found!.similarity).toBeUndefined();
   });
 
-  it('the same search returns the same order twice', async () => {
-    // Equal distances and equal word scores all over.
-    seed(Array.from({ length: 12 }, (_, i) => ({
-      id: `row-${i}`,
-      angle: 0.1,
-      userMessage: i % 2 ? 'needle' : 'question',
-    })));
+  it('the same search returns the same order twice, the vector row first on equal scores', async () => {
+    // Each row is in one list only, so rows of the same rank score the same.
+    seed([...wordRows(2), ...nearRows(2)]);
+    dropVectors('word-1', 'word-2');
 
-    expect(await searchIds({ limit: 5 })).toEqual(await searchIds({ limit: 5 }));
+    const ids = await searchIds({ limit: 4 });
+
+    expect(ids).toEqual(['near-1', 'word-1', 'near-2', 'word-2']);
+    expect(await searchIds({ limit: 4 })).toEqual(ids);
   });
 
   it('a query without words returns the vector results', async () => {

@@ -141,6 +141,8 @@ describe('text search: some of the words, best first (#127, #5)', () => {
     );
 
     expect(await searchIds('rotate')).toEqual(['a-first', 'b-second']);
+    // It also decides which of them survives the cut.
+    expect(await searchIds('rotate', { limit: 1 })).toEqual(['a-first']);
   });
 
   it('case and Polish diacritics don\'t matter', async () => {
@@ -269,9 +271,10 @@ describe('text search: some of the words, best first (#127, #5)', () => {
       unreadableIndex();
       const close = vi.spyOn(Database.prototype, 'close');
 
-      await expect(searchIds('authentication')).rejects.toThrow(
-        /text index can't be read \(database disk image is malformed\)/
-      );
+      const error = await searchIds('authentication').catch(thrown => thrown);
+
+      expect(error.message).toMatch(/text index can't be read \(database disk image is malformed\)/);
+      expect(error.cause).toMatchObject({ code: 'SQLITE_CORRUPT' });
       expect(close).toHaveBeenCalledTimes(1);
     });
 

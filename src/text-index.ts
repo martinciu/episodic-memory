@@ -16,9 +16,6 @@ export function foldForIndex(text: string): string {
   return text.replaceAll('ł', 'l').replaceAll('Ł', 'L');
 }
 
-/** Whether a word also finds the words that begin as it does. The measurement flips this line. */
-export const MATCH_WORD_BEGINNINGS = true;
-
 // The runs unicode61 keeps together: letters, digits and private-use characters.
 const TERM = /[\p{L}\p{N}\p{Co}]+/gu;
 
@@ -33,7 +30,7 @@ const quoted = (text: string) => `"${text.replaceAll('"', '""')}"`;
  * and rarer ones first. All of it is quoted, so nothing in a query is read as FTS5 syntax.
  * null when the query has no terms.
  */
-export function buildTextQuery(query: string, wordBeginnings: boolean = MATCH_WORD_BEGINNINGS): string | null {
+export function buildTextQuery(query: string): string | null {
   const text = foldForIndex(query.normalize('NFC').toLowerCase());
   const terms = new Set([...new Set(text.match(TERM))].slice(0, MAX_QUERY_TERMS));
   if (terms.size === 0) return null;
@@ -43,7 +40,7 @@ export function buildTextQuery(query: string, wordBeginnings: boolean = MATCH_WO
     alternatives.add(quoted(term));
     const characters = [...term];
     // Without its ending, to find the word's other forms too.
-    if (wordBeginnings && characters.length >= 5 && !/\p{N}/u.test(term)) {
+    if (characters.length >= 5 && !/\p{N}/u.test(term)) {
       alternatives.add(`${quoted(characters.slice(0, Math.max(4, characters.length - 2)).join(''))}*`);
     }
   }

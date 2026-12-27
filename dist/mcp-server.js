@@ -24857,11 +24857,10 @@ var folded = (column) => `replace(replace(${column}, '\u0142', 'l'), '\u0141', '
 function foldForIndex(text) {
   return text.replaceAll("\u0142", "l").replaceAll("\u0141", "L");
 }
-var MATCH_WORD_BEGINNINGS = true;
 var TERM = /[\p{L}\p{N}\p{Co}]+/gu;
 var MAX_QUERY_TERMS = 64;
 var quoted = (text) => `"${text.replaceAll('"', '""')}"`;
-function buildTextQuery(query, wordBeginnings = MATCH_WORD_BEGINNINGS) {
+function buildTextQuery(query) {
   const text = foldForIndex(query.normalize("NFC").toLowerCase());
   const terms = new Set([...new Set(text.match(TERM))].slice(0, MAX_QUERY_TERMS));
   if (terms.size === 0) return null;
@@ -24869,7 +24868,7 @@ function buildTextQuery(query, wordBeginnings = MATCH_WORD_BEGINNINGS) {
   for (const term of terms) {
     alternatives.add(quoted(term));
     const characters = [...term];
-    if (wordBeginnings && characters.length >= 5 && !/\p{N}/u.test(term)) {
+    if (characters.length >= 5 && !/\p{N}/u.test(term)) {
       alternatives.add(`${quoted(characters.slice(0, Math.max(4, characters.length - 2)).join(""))}*`);
     }
   }
@@ -25465,6 +25464,7 @@ async function searchConversations(query, options = {}) {
     let textResults = [];
     let unavailable;
     let remedy = "";
+    let cause;
     if (!hasTextIndex(db)) {
       unavailable = "the text index isn't built yet";
       remedy = " Opening the database again tries to build it.";
@@ -25472,13 +25472,14 @@ async function searchConversations(query, options = {}) {
       try {
         textResults = searchByWords(db, query, options, mode === "both" ? limit * 3 : limit);
       } catch (error51) {
+        cause = error51;
         unavailable = `the text index can't be read (${error51 instanceof Error ? error51.message : error51})`;
       }
     }
     if (unavailable) {
       if (mode === "text") {
         db.close();
-        throw new Error(`Text search isn't available: ${unavailable}.${remedy}`);
+        throw new Error(`Text search isn't available: ${unavailable}.${remedy}`, { cause });
       }
       console.error(`episodic-memory: ${unavailable}, searching by meaning only`);
     }

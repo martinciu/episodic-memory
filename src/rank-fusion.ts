@@ -3,7 +3,10 @@
  * in each list that has it. Distances and bm25 scores can't be added up, ranks can.
  */
 
-/** The weight of the word list, against 1 for the vector list. */
+/**
+ * The weight of the word list, against 1 for the vector list. Measured on 300 real queries (#5):
+ * 0.5 and 0.25 ranked worse.
+ */
 export const TEXT_WEIGHT = 1;
 
 const RANK_OFFSET = 60;
