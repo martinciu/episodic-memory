@@ -149,6 +149,17 @@ describe('text index: kept current by triggers', () => {
     expectInSync(db);
   });
 
+  it('follows a change of id', () => {
+    insert(db, 'a', 'alpha');
+    insert(db, 'b', 'beta');
+
+    db.prepare(`UPDATE exchanges SET id = 'z' WHERE id = 'a'`).run();
+
+    expect(matching(db, 'alpha')).toEqual(['z']);
+    expect(matching(db, 'beta')).toEqual(['b']);
+    expectInSync(db);
+  });
+
   it('survives VACUUM after deletes', () => {
     for (let i = 0; i < 50; i++) insert(db, `x${i}`, `word${i}`);
     for (let i = 0; i < 10; i++) deleteExchange(db, `x${i}`);
@@ -248,8 +259,43 @@ describe('text index: built and repaired on open', () => {
     db.close();
   });
 
-  // The counts statement can't run over either of these, and every insert would fail.
-  it.each(['text_index_data', 'text_index_docsize'])('rebuilds an index it can\'t read: %s gone', table => {
+  it('a rebuild replaces a trigger that only a later version has', () => {
+    let db = initDatabase();
+    insert(db, 'a', 'alpha');
+    // As if that version had renamed ours: with both, a row would be indexed twice.
+    db.exec(`
+      DROP TRIGGER text_index_after_insert;
+      CREATE TRIGGER text_index_on_insert AFTER INSERT ON exchanges BEGIN
+        INSERT INTO text_index_rows (exchange_id) VALUES (new.id);
+      END`);
+    db.close();
+
+    db = initDatabase();
+
+    expect(triggers(db)).toEqual(TRIGGERS);
+    db.prepare(PLAIN_INSERT).run('b', 'beta', 'reply');
+    expect(matching(db, 'beta')).toEqual(['b']);
+    expectInSync(db);
+    db.close();
+  });
+
+  it('says what was wrong with the index it rebuilt', () => {
+    let db = initDatabase();
+    insert(db, 'a', 'alpha');
+    db.exec('DROP TRIGGER text_index_after_update');
+    db.close();
+    initDatabase().close();
+    expect(stderrLines()).toEqual([expect.stringContaining('(text_index_after_update missing)')]);
+
+    db = new Database(dbPath);
+    db.prepare(`DELETE FROM text_index_rows WHERE exchange_id = 'a'`).run();
+    db.close();
+    initDatabase().close();
+    expect(stderrLines()).toEqual([expect.stringContaining('(0 mapped and 1 indexed for 1 exchange(s))')]);
+  });
+
+  // Every insert would fail without one of these. Reading the counts needs the first two only.
+  it.each(['text_index_data', 'text_index_docsize', 'text_index_idx'])('rebuilds an index it can\'t read: %s gone', table => {
     let db = initDatabase();
     insert(db, 'a', 'alpha');
     insert(db, 'b', 'beta');
@@ -345,6 +391,47 @@ describe('text index: a build that fails', () => {
     expect(db.inTransaction).toBe(false);
     insert(db, 'a', 'alpha');
     expect(count(db, 'exchanges')).toBe(1);
+    db.close();
+  });
+
+  /** Without this table FTS5 can't open the index, not even to drop it. */
+  function undroppableIndex(): void {
+    const db = initDatabase();
+    insert(db, 'a', 'alpha');
+    db.unsafeMode(true);
+    db.exec('DROP TABLE text_index_config');
+    db.close();
+    stderrLines();
+  }
+
+  it('an index that can\'t be rebuilt doesn\'t stop writes', () => {
+    undroppableIndex();
+
+    for (const id of ['b', 'c']) {
+      const db = initDatabase();
+      expect(stderrLines()).toEqual([expect.stringMatching(/could not build the text index/)]);
+      expect(hasTextIndex(db)).toBe(false);
+      insert(db, id, 'beta');
+      insert(db, 'a', 'replaced');
+      deleteExchange(db, id);
+      expect(count(db, 'exchanges')).toBe(1);
+      db.close();
+    }
+  });
+
+  it('an index that has only drifted stays in use when its rebuild fails', () => {
+    let db = initDatabase();
+    insert(db, 'a', 'alpha');
+    // The index can't map a row without an id, so building it fails halfway.
+    db.exec('DROP TRIGGER text_index_after_insert');
+    db.prepare(PLAIN_INSERT).run(null, 'nameless', 'reply');
+    db.close();
+
+    db = initDatabase();
+
+    expect(stderrLines()).toEqual([expect.stringMatching(/could not build .*NOT NULL/)]);
+    expect(hasTextIndex(db)).toBe(true);
+    expect(matching(db, 'alpha')).toEqual(['a']);
     db.close();
   });
 

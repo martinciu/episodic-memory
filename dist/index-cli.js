@@ -4,6 +4,7 @@ import { indexSession, indexUnprocessed, indexConversations } from './indexer.js
 import { findMisnamedSubagentRows, initDatabase } from './db.js';
 import { getDbPath, getArchiveDir, statIfExists, getExcludedProjects, getExcludedPromptsPath } from './paths.js';
 import { pruneExcluded, pruneMatching, pruneProjects } from './prune.js';
+import { hasTextIndex, purgeDeletedWords } from './text-index.js';
 import { addExcludedPrompt, loadExcludedPrompts, promptPrefixError } from './prompt-rules.js';
 import fs from 'fs';
 import path from 'path';
@@ -294,6 +295,15 @@ async function main() {
                 console.log(`  free pages  : ${freePages} (~${((freePages * pageSize) / 1024 ** 2).toFixed(1)} MB reclaimable)`);
                 console.log('Running VACUUM (needs temporary free space ~= database size)...');
                 const started = Date.now();
+                if (hasTextIndex(db)) {
+                    try {
+                        purgeDeletedWords(db);
+                    }
+                    catch (error) {
+                        console.error('Words of deleted conversations may stay in the text index: ' +
+                            (error instanceof Error ? error.message : error));
+                    }
+                }
                 db.exec('VACUUM');
                 db.close();
                 const after = fs.statSync(dbPath).size;

@@ -71,7 +71,7 @@ Vector embeddings for semantic search (sqlite-vec).
 ```sql
 CREATE VIRTUAL TABLE vec_exchanges USING vec0(
   id TEXT PRIMARY KEY,
-  embedding FLOAT[384]
+  embedding FLOAT[1024]
 );
 ```
 
@@ -99,7 +99,7 @@ Triggers on `exchanges` keep the index current. They live in the database, so ro
 | `text_index_before_insert` | `BEFORE INSERT` | Removes the entry of a row that is about to be replaced (a `REPLACE` doesn't fire delete triggers) |
 | `text_index_after_insert` | `AFTER INSERT` | Adds the entry |
 | `text_index_after_delete` | `AFTER DELETE` | Removes the entry |
-| `text_index_after_update` | `AFTER UPDATE OF user_message, assistant_message` | Replaces the entry |
+| `text_index_after_update` | `AFTER UPDATE OF id, user_message, assistant_message` | Replaces the entry |
 
 ## Indexes
 
@@ -133,6 +133,6 @@ Schema changes are applied via migrations in `src/db.ts`:
 
 Migrations are idempotent - safe to run multiple times.
 
-`initDatabase()` also builds the text index when it isn't there, and builds it again when one of its tables or triggers is missing or its number of entries differs from the number of exchanges. If that fails, the database stays usable and the next open tries again.
+`initDatabase()` also builds the text index when it isn't there, and builds it again when one of its tables (those FTS5 keeps for it included) or triggers is missing, it can't be read, or its number of entries differs from the number of exchanges. If that fails, the database stays usable and the next open tries again. An index that can't be used loses its triggers and `text_index_rows` until then, because the triggers would make every write to `exchanges` fail. The same happens when a search finds the index damaged.
 
 `initDatabase()` also corrects the `project` of subagent rows written by older versions. Those rows held the name of the transcript's own folder (`subagents`, `wf_…`); they get the name of the first folder under the archive.

@@ -5,6 +5,8 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import Database from 'better-sqlite3';
+import { dropTextIndex } from '../src/text-index.js';
 import { indexTestFiles } from './test-indexer.js';
 import { getFixturePath } from './test-utils.js';
 
@@ -179,5 +181,27 @@ describe('MCP search tool', () => {
     });
     expect(readResult.isError).toBeFalsy();
     expect(getTextContent(readResult.content as ToolContent[])).toBeTruthy();
+  });
+
+  // Last: it breaks the index of the shared database.
+  it('says in the result that words weren\'t searched', async () => {
+    const db = new Database(testDbPath);
+    dropTextIndex(db);
+    // A view where a table belongs: the build can't drop it, so it fails.
+    db.exec('CREATE VIEW text_index_rows AS SELECT 1 AS entry');
+    db.close();
+    const search = (args: Record<string, unknown>) =>
+      client.callTool({ name: 'search', arguments: { query: 'Employee class', limit: 1, ...args } });
+
+    const json = await search({ response_format: 'json' });
+    const markdown = await search({});
+    const text = await search({ mode: 'text' });
+
+    const payload = JSON.parse(getTextContent(json.content as ToolContent[]));
+    expect(payload.count).toBe(1);
+    expect(payload.warning).toContain('meaning only');
+    expect(getTextContent(markdown.content as ToolContent[])).toMatch(/^Note: .*meaning only\.\n\nFound 1 /);
+    expect(text.isError).toBe(true);
+    expect(getTextContent(text.content as ToolContent[])).toContain('DROP VIEW');
   });
 });

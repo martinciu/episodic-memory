@@ -28,8 +28,8 @@ MODES:
                  in descending order; results found only by words have none.
   --vector       Meaning only (vector similarity)
   --text         Words only: exchanges that have some of the words, best matches
-                 first, ignoring case and diacritics. A result doesn't prove that
-                 all the words are there. An exact name such as better-sqlite3
+                 first, ignoring case and Latin diacritics. A result doesn't prove
+                 that all the words are there. An exact name such as better-sqlite3
                  usually ranks first. A word of 5 or more characters without a
                  digit also finds words that begin like it. A word isn't found in
                  the middle of a longer one, and a short git SHA doesn't find the
@@ -42,7 +42,8 @@ OPTIONS:
   --session-id ID       Filter by session ID (exact match)
   --git-branch BRANCH   Filter by git branch name (exact match)
   --exclude-sidechains  Search only the main thread; omit subagent/workflow
-                        conversations (included and de-ranked by default)
+                        conversations (by default included, ranked just below
+                        equally relevant main-thread matches)
   --limit N             Max results (default: 10)
   --help, -h            Show this help
 
@@ -86,7 +87,12 @@ EXAMPLES:
   } else if (arg === '--exclude-sidechains') {
     includeSidechains = false;
   } else if (arg === '--limit') {
-    limit = parseInt(args[++i]);
+    const value = args[++i];
+    limit = Number(value);
+    if (!Number.isInteger(limit) || limit < 1) {
+      console.error(`Invalid --limit value: ${value ?? '(missing)'}. Expected a whole number of at least 1.`);
+      process.exit(1);
+    }
   } else {
     // All non-flag args are query terms
     queries.push(arg);

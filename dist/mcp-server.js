@@ -24853,6 +24853,7 @@ var DEFAULT_MAX_MESSAGE_BYTES = 256 * 1024;
 
 // src/text-index.ts
 var TABLES = ["text_index", "text_index_rows"];
+var SHADOW_TABLES = ["text_index_data", "text_index_idx", "text_index_docsize", "text_index_config"];
 var folded = (column) => `replace(replace(${column}, '\u0142', 'l'), '\u0141', 'L')`;
 function foldForIndex(text) {
   return text.replaceAll("\u0142", "l").replaceAll("\u0141", "L");
@@ -24895,36 +24896,49 @@ var TRIGGERS = {
   text_index_before_insert: `BEFORE INSERT ON exchanges BEGIN ${removeEntry("new.id")} END`,
   text_index_after_insert: `AFTER INSERT ON exchanges BEGIN ${ADD_ENTRY} END`,
   text_index_after_delete: `AFTER DELETE ON exchanges BEGIN ${removeEntry("old.id")} END`,
-  text_index_after_update: `AFTER UPDATE OF user_message, assistant_message ON exchanges BEGIN ${removeEntry("old.id")} ${ADD_ENTRY} END`
+  text_index_after_update: `AFTER UPDATE OF id, user_message, assistant_message ON exchanges BEGIN ${removeEntry("old.id")} ${ADD_ENTRY} END`
 };
-function countInSchema(db, tables, triggers = []) {
-  const list = (names) => names.map((name) => `'${name}'`).join(", ");
-  const row = db.prepare(
-    `SELECT count(*) AS n FROM sqlite_master
-     WHERE (type = 'table' AND name IN (${list(tables)}))
-        OR (type = 'trigger' AND name IN (${list(triggers)}))`
-  ).get();
-  return row.n;
+function inSchema(db, names) {
+  const rows = db.prepare(
+    `SELECT name FROM sqlite_master
+     WHERE type IN ('table', 'trigger') AND name IN (${names.map(() => "?").join(", ")})`
+  ).all(...names);
+  return new Set(rows.map((row) => row.name));
 }
 function hasTextIndex(db) {
-  return countInSchema(db, TABLES) === TABLES.length;
+  return inSchema(db, TABLES).size === TABLES.length;
 }
+var messageOf = (error51) => error51 instanceof Error ? error51.message : String(error51);
+var hasCode = (error51, code) => code.test(error51?.code ?? "");
+var isBusy = (error51) => hasCode(error51, /^SQLITE_(BUSY|LOCKED)/);
+var isIndexDamage = (error51) => hasCode(error51, /^SQLITE_CORRUPT/);
 function indexState(db) {
+  const tables = [...TABLES, ...SHADOW_TABLES];
   const triggers = Object.keys(TRIGGERS);
-  const found = countInSchema(db, TABLES, triggers);
-  if (found === 0) return "missing";
-  if (found < TABLES.length + triggers.length) return "damaged";
+  const found = inSchema(db, [...tables, ...triggers]);
+  if (found.size === 0) return { state: "missing" };
+  const missing = (names) => names.filter((name) => !found.has(name));
+  const isGone = (names) => `${names.join(", ")} missing`;
+  const goneTables = missing(tables);
+  if (goneTables.length > 0) return { state: "damaged", reason: isGone(goneTables), unusable: true };
+  let counts;
   try {
-    const counts = db.prepare(
+    counts = db.prepare(
       `SELECT (SELECT count(*) FROM exchanges) AS exchanges,
               (SELECT count(*) FROM text_index_rows) AS mapped,
               (SELECT count(*) FROM text_index) AS entries`
     ).get();
-    return counts.mapped === counts.exchanges && counts.entries === counts.exchanges ? "current" : "damaged";
   } catch (error51) {
-    if (/^SQLITE_(BUSY|LOCKED)/.test(error51.code ?? "")) throw error51;
-    return "damaged";
+    if (isBusy(error51)) throw error51;
+    return { state: "damaged", reason: messageOf(error51), unusable: true };
   }
+  const goneTriggers = missing(triggers);
+  if (goneTriggers.length > 0) return { state: "damaged", reason: isGone(goneTriggers), unusable: false };
+  if (counts.mapped !== counts.exchanges || counts.entries !== counts.exchanges) {
+    const reason = `${counts.mapped} mapped and ${counts.entries} indexed for ${counts.exchanges} exchange(s)`;
+    return { state: "damaged", reason, unusable: false };
+  }
+  return { state: "current" };
 }
 function buildTextIndex(db) {
   db.exec(`
@@ -24946,27 +24960,58 @@ function buildTextIndex(db) {
   `);
   return changes;
 }
+function dropTriggers(db) {
+  const triggers = db.prepare(
+    `SELECT name FROM sqlite_master
+     WHERE type = 'trigger' AND tbl_name = 'exchanges' AND name GLOB 'text_index_*'`
+  ).all();
+  for (const { name } of triggers) db.exec(`DROP TRIGGER "${name}"`);
+}
 function dropTextIndex(db) {
-  for (const name of Object.keys(TRIGGERS)) db.exec(`DROP TRIGGER IF EXISTS ${name}`);
-  for (const name of TABLES) db.exec(`DROP TABLE IF EXISTS ${name}`);
+  dropTriggers(db);
+  for (const name of [...TABLES, ...SHADOW_TABLES]) db.exec(`DROP TABLE IF EXISTS ${name}`);
+}
+function discardTextIndex(db) {
+  db.transaction(() => {
+    dropTriggers(db);
+    db.exec("DROP TABLE IF EXISTS text_index_rows");
+  }).immediate();
+}
+var buildErrors = /* @__PURE__ */ new WeakMap();
+function textIndexError(db) {
+  return buildErrors.get(db);
 }
 function ensureTextIndex(db) {
+  let found;
   try {
-    if (indexState(db) === "current") return;
+    found = indexState(db);
+    if (found.state === "current") return;
     db.pragma("busy_timeout = 60000");
     const report = db.transaction(() => {
-      const state = indexState(db);
-      if (state === "current") return null;
+      const before = indexState(db);
+      found = before;
+      if (before.state === "current") return null;
       dropTextIndex(db);
       const exchanges = buildTextIndex(db);
-      if (state === "damaged") return `rebuilt the text index over ${exchanges} exchange(s)`;
-      return exchanges > 0 ? `built the text index over ${exchanges} exchange(s)` : null;
+      if (before.state !== "damaged") {
+        return exchanges > 0 ? `built the text index over ${exchanges} exchange(s)` : null;
+      }
+      const after = indexState(db);
+      return `rebuilt the text index over ${exchanges} exchange(s) (${before.reason})` + (after.state === "damaged" ? `, but it is still wrong: ${after.reason}` : "");
     }).immediate();
     if (report) console.error(`episodic-memory: ${report}`);
   } catch (error51) {
+    buildErrors.set(db, error51);
     console.error(
-      `episodic-memory: could not build the text index, will try again the next time the database is opened: ${error51 instanceof Error ? error51.message : error51}`
+      `episodic-memory: could not build the text index, will try again the next time the database is opened: ${messageOf(error51)}`
     );
+    if (found?.state === "damaged" && found.unusable && !isBusy(error51)) {
+      try {
+        discardTextIndex(db);
+      } catch (discardError) {
+        console.error(`episodic-memory: could not switch the damaged text index off: ${messageOf(discardError)}`);
+      }
+    }
   } finally {
     db.pragma("busy_timeout = 5000");
   }
@@ -25423,12 +25468,23 @@ function searchByWords(db, query, options, count) {
     ORDER BY ranked.score, ranked.timestamp DESC, ranked.id
   `).all(SIDECHAIN_TEXT_PENALTY, match, ...filterParams, count);
 }
-async function searchConversations(query, options = {}) {
-  const { limit = 10, mode = "both", after, before } = options;
+function tryWords(db, query, options, count) {
+  const withReason = (problem, cause) => ({ problem: cause instanceof Error ? `${problem} (${cause.message})` : problem, cause });
+  if (!hasTextIndex(db)) return withReason("the text index couldn't be built", textIndexError(db));
+  try {
+    return { rows: searchByWords(db, query, options, count) };
+  } catch (error51) {
+    if (!isIndexDamage(error51)) throw error51;
+    try {
+      discardTextIndex(db);
+    } catch {
+    }
+    return withReason("the text index is damaged", error51);
+  }
+}
+async function findRows(db, query, options) {
+  const { limit = 10, mode = "both" } = options;
   const sidechainClause = buildSidechainClause(options);
-  if (after) validateISODate(after, "--after");
-  if (before) validateISODate(before, "--before");
-  const db = initDatabase();
   let results = [];
   const { sql: filterClause, params: filterParams } = buildSearchFilters(options);
   if (mode === "vector" || mode === "both") {
@@ -25461,34 +25517,33 @@ async function searchConversations(query, options = {}) {
     }
   }
   if (mode === "text" || mode === "both") {
-    let textResults = [];
-    let unavailable;
-    let remedy = "";
-    let cause;
-    if (!hasTextIndex(db)) {
-      unavailable = "the text index isn't built yet";
-      remedy = " Opening the database again tries to build it.";
+    const words = tryWords(db, query, options, mode === "both" ? limit * 3 : limit);
+    if ("rows" in words) {
+      results = mode === "both" ? fuseByRank(results, words.rows).slice(0, limit) : words.rows;
+    } else if (mode === "text") {
+      throw new Error(
+        `Text search isn't available: ${words.problem}. The next search tries to build it again.`,
+        words.cause === void 0 ? void 0 : { cause: words.cause }
+      );
     } else {
-      try {
-        textResults = searchByWords(db, query, options, mode === "both" ? limit * 3 : limit);
-      } catch (error51) {
-        cause = error51;
-        unavailable = `the text index can't be read (${error51 instanceof Error ? error51.message : error51})`;
-      }
+      const warn = options.onWarning ?? ((message) => console.error(`episodic-memory: ${message}`));
+      warn(`${words.problem}, so this search went by meaning only`);
+      results = results.slice(0, limit);
     }
-    if (unavailable) {
-      if (mode === "text") {
-        db.close();
-        throw new Error(
-          `Text search isn't available: ${unavailable}.${remedy}`,
-          cause === void 0 ? void 0 : { cause }
-        );
-      }
-      console.error(`episodic-memory: ${unavailable}, searching by meaning only`);
-    }
-    results = mode === "both" ? fuseByRank(results, textResults).slice(0, limit) : textResults;
   }
-  db.close();
+  return results;
+}
+async function searchConversations(query, options = {}) {
+  const { after, before } = options;
+  if (after) validateISODate(after, "--after");
+  if (before) validateISODate(before, "--before");
+  const db = initDatabase();
+  let results;
+  try {
+    results = await findRows(db, query, options);
+  } finally {
+    db.close();
+  }
   return results.map((row) => {
     const exchange = exchangeFromRow(row);
     const summaryPath = row.archive_path.replace(".jsonl", "-summary.txt");
@@ -27482,7 +27537,7 @@ var VERSION = "1.6.0-martinciu.7";
 import fs5 from "fs";
 var SearchModeEnum = external_exports.enum(["vector", "text", "both"]);
 var ResponseFormatEnum = external_exports.enum(["markdown", "json"]);
-var SEARCH_MODE_DESCRIPTION = 'Search mode (default: "both"). "vector": by meaning. "text": by words. Exchanges that have some of the words, best matches first, ignoring case and diacritics; an exact name such as better-sqlite3 usually ranks first; a word of 5 or more characters without a digit also finds words that begin like it; a word is not found in the middle of a longer one, and a short git SHA does not find the full one; a result does not prove that all the words are there. "both": the two lists merged by rank, at most `limit` results. Percentages cover meaning only, so they are not in descending order, and word-only matches have none. Only used for single-concept searches.';
+var SEARCH_MODE_DESCRIPTION = 'Search mode (default: "both"). "vector": by meaning. "text": by words. Exchanges that have some of the words, best matches first, ignoring case and Latin diacritics; an exact name such as better-sqlite3 usually ranks first; a word of 5 or more characters without a digit also finds words that begin like it; a word is not found in the middle of a longer one, and a short git SHA does not find the full one; a result does not prove that all the words are there. "both": the two lists merged by rank, at most `limit` results. Percentages cover meaning only, so they are not in descending order, and word-only matches have none. Only used for single-concept searches.';
 var SearchInputSchema = external_exports.object({
   query: external_exports.union([
     external_exports.string().min(2, "Query must be at least 2 characters"),
@@ -27617,6 +27672,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           resultText = await formatMultiConceptResults(results, params.query);
         }
       } else {
+        let warning;
         const options = {
           mode: params.mode,
           limit: params.limit,
@@ -27625,7 +27681,11 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           project: params.project,
           session_id: params.session_id,
           git_branch: params.git_branch,
-          include_sidechains: params.include_sidechains
+          include_sidechains: params.include_sidechains,
+          // A client never sees stderr, and would take a missing exact name for "never came up".
+          onWarning: (message) => {
+            warning = message;
+          }
         };
         const results = await searchConversations(params.query, options);
         if (params.response_format === "json") {
@@ -27637,13 +27697,17 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
                 snippet: r.snippet
               })),
               count: results.length,
-              mode: params.mode
+              mode: params.mode,
+              warning
+              // left out when undefined
             },
             null,
             2
           );
         } else {
-          resultText = await formatResults(results);
+          resultText = (warning ? `Note: ${warning}.
+
+` : "") + await formatResults(results);
         }
       }
       return {

@@ -32,7 +32,7 @@ const ResponseFormatEnum = z.enum(['markdown', 'json']);
 // Said once for both schemas: clients see the one that ListTools writes out, not the zod one.
 const SEARCH_MODE_DESCRIPTION =
   'Search mode (default: "both"). "vector": by meaning. ' +
-  '"text": by words. Exchanges that have some of the words, best matches first, ignoring case and diacritics; ' +
+  '"text": by words. Exchanges that have some of the words, best matches first, ignoring case and Latin diacritics; ' +
   'an exact name such as better-sqlite3 usually ranks first; a word of 5 or more characters without a digit also finds ' +
   'words that begin like it; a word is not found in the middle of a longer one, and a short git SHA does not find the full one; ' +
   'a result does not prove that all the words are there. ' +
@@ -249,6 +249,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         }
       } else {
         // Single-concept search
+        let warning: string | undefined;
         const options: SearchOptions = {
           mode: params.mode,
           limit: params.limit,
@@ -258,6 +259,8 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           session_id: params.session_id,
           git_branch: params.git_branch,
           include_sidechains: params.include_sidechains,
+          // A client never sees stderr, and would take a missing exact name for "never came up".
+          onWarning: message => { warning = message; },
         };
 
         const results = await searchConversations(params.query, options);
@@ -272,12 +275,13 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
               })),
               count: results.length,
               mode: params.mode,
+              warning, // left out when undefined
             },
             null,
             2
           );
         } else {
-          resultText = await formatResults(results);
+          resultText = (warning ? `Note: ${warning}.\n\n` : '') + await formatResults(results);
         }
       }
 

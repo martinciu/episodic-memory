@@ -1,5 +1,5 @@
 import { initDatabase } from './db.js';
-import { buildTextQuery, hasTextIndex } from './text-index.js';
+import { buildTextQuery, discardTextIndex, hasTextIndex, isIndexDamage, textIndexError } from './text-index.js';
 import { fuseByRank } from './rank-fusion.js';
 import { initEmbeddings, generateQueryEmbedding } from './embeddings.js';
 import { isErroredSentinel } from './summary-sentinel.js';
@@ -159,15 +159,31 @@ function searchByWords(db, query, options, count) {
     ORDER BY ranked.score, ranked.timestamp DESC, ranked.id
   `).all(SIDECHAIN_TEXT_PENALTY, match, ...filterParams, count);
 }
-export async function searchConversations(query, options = {}) {
-    const { limit = 10, mode = 'both', after, before } = options;
+/** The rows of searchByWords(), or why this database can't be searched by words now. */
+function tryWords(db, query, options, count) {
+    const withReason = (problem, cause) => ({ problem: cause instanceof Error ? `${problem} (${cause.message})` : problem, cause });
+    if (!hasTextIndex(db))
+        return withReason("the text index couldn't be built", textIndexError(db));
+    try {
+        return { rows: searchByWords(db, query, options, count) };
+    }
+    catch (error) {
+        if (!isIndexDamage(error))
+            throw error;
+        // The check on open didn't notice, so it wouldn't the next time either.
+        try {
+            discardTextIndex(db);
+        }
+        catch {
+            // Busy or read-only: the next search comes back here.
+        }
+        return withReason('the text index is damaged', error);
+    }
+}
+/** The best rows for a query, best first. A row found only by its words has no `distance`. */
+async function findRows(db, query, options) {
+    const { limit = 10, mode = 'both' } = options;
     const sidechainClause = buildSidechainClause(options);
-    // Validate date parameters
-    if (after)
-        validateISODate(after, '--after');
-    if (before)
-        validateISODate(before, '--before');
-    const db = initDatabase();
     let results = [];
     const { sql: filterClause, params: filterParams } = buildSearchFilters(options);
     if (mode === 'vector' || mode === 'both') {
@@ -180,7 +196,7 @@ export async function searchConversations(query, options = {}) {
         // the whole search return nothing.
         // We still over-fetch and trim after the final ordering, because the
         // sidechain de-rank can move a main-thread row from outside the nearest
-        // `limit` into them.
+        // `limit` into them, and because `both` fuses more rows than it returns.
         await initEmbeddings();
         const queryEmbedding = await generateQueryEmbedding(query);
         const k = limit * 3;
@@ -208,35 +224,38 @@ export async function searchConversations(query, options = {}) {
         }
     }
     if (mode === 'text' || mode === 'both') {
-        let textResults = [];
-        let unavailable;
-        let remedy = '';
-        let cause;
-        if (!hasTextIndex(db)) {
-            unavailable = "the text index isn't built yet";
-            remedy = ' Opening the database again tries to build it.';
+        const words = tryWords(db, query, options, mode === 'both' ? limit * 3 : limit);
+        if ('rows' in words) {
+            results = mode === 'both' ? fuseByRank(results, words.rows).slice(0, limit) : words.rows;
+        }
+        else if (mode === 'text') {
+            // No options without a cause: `{ cause: undefined }` still makes the property, and the
+            // CLI would print it.
+            throw new Error(`Text search isn't available: ${words.problem}. The next search tries to build it again.`, words.cause === undefined ? undefined : { cause: words.cause });
         }
         else {
-            try {
-                textResults = searchByWords(db, query, options, mode === 'both' ? limit * 3 : limit);
-            }
-            catch (error) {
-                cause = error;
-                unavailable = `the text index can't be read (${error instanceof Error ? error.message : error})`;
-            }
+            const warn = options.onWarning ?? (message => console.error(`episodic-memory: ${message}`));
+            warn(`${words.problem}, so this search went by meaning only`);
+            results = results.slice(0, limit);
         }
-        if (unavailable) {
-            if (mode === 'text') {
-                db.close();
-                // No options without a cause: `{ cause: undefined }` still makes the property, and the
-                // CLI would print it.
-                throw new Error(`Text search isn't available: ${unavailable}.${remedy}`, cause === undefined ? undefined : { cause });
-            }
-            console.error(`episodic-memory: ${unavailable}, searching by meaning only`);
-        }
-        results = mode === 'both' ? fuseByRank(results, textResults).slice(0, limit) : textResults;
     }
-    db.close();
+    return results;
+}
+export async function searchConversations(query, options = {}) {
+    const { after, before } = options;
+    // Validate date parameters
+    if (after)
+        validateISODate(after, '--after');
+    if (before)
+        validateISODate(before, '--before');
+    const db = initDatabase();
+    let results;
+    try {
+        results = await findRows(db, query, options);
+    }
+    finally {
+        db.close();
+    }
     return results.map((row) => {
         const exchange = exchangeFromRow(row);
         // Try to load summary if available. Skip error sentinels (#96) so failed

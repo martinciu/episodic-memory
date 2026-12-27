@@ -8,6 +8,8 @@ export interface SearchOptions {
     session_id?: string;
     git_branch?: string;
     include_sidechains?: boolean;
+    /** Told when `both` can't search by words and goes by meaning only. Default: a line on stderr. */
+    onWarning?: (message: string) => void;
 }
 /**
  * Convert an L2 (Euclidean) distance between two unit-normalized vectors

@@ -236,16 +236,15 @@ describe('text search: some of the words, best first (#127, #5)', () => {
       db.close();
     }
 
-    it('text mode says so when the index isn\'t built', async () => {
+    it('text mode says why the index isn\'t built', async () => {
       unbuildableIndex();
       vi.spyOn(console, 'error').mockImplementation(() => {});
       const close = vi.spyOn(Database.prototype, 'close');
 
       const error = await searchIds('authentication').catch(thrown => thrown);
 
-      expect(error.message).toContain('text index');
-      // Nothing was caught: an own `cause` property, even an undefined one, gets printed.
-      expect(Object.hasOwn(error, 'cause')).toBe(false);
+      expect(error.message).toMatch(/the text index couldn't be built \(use DROP VIEW .*\)/);
+      expect(error.cause).toMatchObject({ code: 'SQLITE_ERROR' });
       expect(close).toHaveBeenCalledTimes(1);
     });
 
@@ -256,41 +255,75 @@ describe('text search: some of the words, best first (#127, #5)', () => {
       expect(await searchIds('authentication', { mode: 'both' })).toEqual(['row']);
 
       const lines = stderr.mock.calls.map(args => args.join(' '));
-      expect(lines.filter(line => line.includes('searching by meaning only'))).toHaveLength(1);
+      expect(lines.filter(line => line.includes('went by meaning only'))).toHaveLength(1);
+    });
+
+    it('both mode tells the caller instead, when it asks', async () => {
+      unbuildableIndex();
+      const stderr = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const onWarning = vi.fn();
+
+      expect(await searchIds('authentication', { mode: 'both', onWarning })).toEqual(['row']);
+
+      expect(onWarning.mock.calls).toEqual([[
+        expect.stringMatching(/couldn't be built \(use DROP VIEW .*\), so this search went by meaning only/),
+      ]]);
+      expect(stderr.mock.calls.map(args => args.join(' ')).join()).not.toContain('meaning only');
     });
   });
 
-  describe('with a text index that can\'t be read', () => {
-    /** Without this table a MATCH fails, and the check on open doesn't notice. */
-    function unreadableIndex(): void {
+  describe('with a damaged text index', () => {
+    /** The words themselves are zeroed: the counts still agree, so the check on open passes. */
+    function damagedIndex(): void {
       seed({ id: 'row', userMessage: 'authentication' });
       const db = initDatabase();
       // Shadow tables are read-only to an ordinary connection.
       db.unsafeMode(true);
-      db.exec('DROP TABLE text_index_idx');
+      db.exec('UPDATE text_index_data SET block = zeroblob(length(block)) WHERE id > 10');
       db.close();
     }
 
-    it('text mode says so, with SQLite\'s own message', async () => {
-      unreadableIndex();
+    it('text mode says so, and the next search works again', async () => {
+      damagedIndex();
+      vi.spyOn(console, 'error').mockImplementation(() => {});
       const close = vi.spyOn(Database.prototype, 'close');
 
       const error = await searchIds('authentication').catch(thrown => thrown);
 
-      expect(error.message).toMatch(/text index can't be read \(database disk image is malformed\)/);
-      expect(error.cause).toMatchObject({ code: 'SQLITE_CORRUPT' });
+      expect(error.message).toMatch(/the text index is damaged \(.*\)\. The next search tries to build it again/);
+      expect(error.cause).toMatchObject({ code: expect.stringMatching(/^SQLITE_CORRUPT/) });
       expect(close).toHaveBeenCalledTimes(1);
+      expect(await searchIds('authentication')).toEqual(['row']);
+    });
+
+    it('new exchanges can still be written after a search found the damage', async () => {
+      damagedIndex();
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      await searchIds('authentication').catch(() => {});
+
+      seed({ id: 'later', userMessage: 'authentication again' });
+
+      expect((await searchIds('authentication')).sort()).toEqual(['later', 'row']);
     });
 
     it('both mode says so once and returns the vector results', async () => {
-      unreadableIndex();
+      damagedIndex();
       const stderr = vi.spyOn(console, 'error').mockImplementation(() => {});
 
       expect(await searchIds('authentication', { mode: 'both' })).toEqual(['row']);
 
       expect(stderr.mock.calls.map(args => args.join(' '))).toEqual([
-        expect.stringMatching(/can't be read \(database disk image is malformed\), searching by meaning only/),
+        expect.stringMatching(/the text index is damaged \(.*\), so this search went by meaning only/),
       ]);
+    });
+
+    it('does not blame the index for another error', async () => {
+      seed({ id: 'row', userMessage: 'authentication' });
+
+      const error = await searchIds('authentication', { limit: NaN }).catch(thrown => thrown);
+
+      expect(error.message).toBe('datatype mismatch');
+      expect(await searchIds('authentication')).toEqual(['row']);
     });
   });
 });
