@@ -57,12 +57,19 @@ function indexState(db: Database.Database): 'missing' | 'damaged' | 'current' {
   if (found === 0) return 'missing';
   if (found < TABLES.length + triggers.length) return 'damaged';
 
-  const counts = db.prepare(
-    `SELECT (SELECT count(*) FROM exchanges) AS exchanges,
-            (SELECT count(*) FROM text_index_rows) AS mapped,
-            (SELECT count(*) FROM text_index) AS entries`
-  ).get() as { exchanges: number; mapped: number; entries: number };
-  return counts.mapped === counts.exchanges && counts.entries === counts.exchanges ? 'current' : 'damaged';
+  try {
+    const counts = db.prepare(
+      `SELECT (SELECT count(*) FROM exchanges) AS exchanges,
+              (SELECT count(*) FROM text_index_rows) AS mapped,
+              (SELECT count(*) FROM text_index) AS entries`
+    ).get() as { exchanges: number; mapped: number; entries: number };
+    return counts.mapped === counts.exchanges && counts.entries === counts.exchanges ? 'current' : 'damaged';
+  } catch (error) {
+    // Someone else holding the database says nothing about the index.
+    if (/^SQLITE_(BUSY|LOCKED)/.test((error as { code?: string }).code ?? '')) throw error;
+    // Left as it is, an unreadable index would make every insert into exchanges fail.
+    return 'damaged';
+  }
 }
 
 /** Create the index and fill it from the rows that are there. Returns their number. */

@@ -3,6 +3,8 @@ import { mkdtempSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { spawn } from 'child_process';
+import { once } from 'events';
+import { createRequire } from 'module';
 import Database from 'better-sqlite3';
 import { initDatabase, insertExchange, deleteExchange } from '../src/db.js';
 import { dropTextIndex, foldForIndex, hasTextIndex } from '../src/text-index.js';
@@ -245,6 +247,67 @@ describe('text index: built and repaired on open', () => {
     expect(stderrLines()).toEqual([expect.stringMatching(/^episodic-memory: rebuilt .*\b1 exchange/)]);
     db.close();
   });
+
+  // The counts statement can't run over either of these, and every insert would fail.
+  it.each(['text_index_data', 'text_index_docsize'])('rebuilds an index it can\'t read: %s gone', table => {
+    let db = initDatabase();
+    insert(db, 'a', 'alpha');
+    insert(db, 'b', 'beta');
+    // Shadow tables are read-only to an ordinary connection.
+    db.unsafeMode(true);
+    db.exec(`DROP TABLE ${table}`);
+    db.close();
+
+    db = initDatabase();
+
+    expectInSync(db);
+    insert(db, 'c', 'gamma');
+    expect(matching(db, 'alpha')).toEqual(['a']);
+    expect(matching(db, 'gamma')).toEqual(['c']);
+    expect(stderrLines()).toEqual([expect.stringMatching(/^episodic-memory: rebuilt .*\b2 exchange/)]);
+    db.close();
+  });
+
+  it('does not take a locked database for a damaged index', () => {
+    let db = initDatabase();
+    insert(db, 'a', 'alpha');
+    db.close();
+    const prepare = Database.prototype.prepare;
+    vi.spyOn(Database.prototype, 'prepare').mockImplementation(function (this: Database.Database, sql: string) {
+      if (sql.includes('AS mapped')) throw new Database.SqliteError('database is locked', 'SQLITE_BUSY');
+      return prepare.call(this, sql);
+    } as typeof prepare);
+
+    db = initDatabase();
+
+    expect(stderrLines()).toEqual([expect.stringMatching(/could not build .*database is locked/)]);
+    db.close();
+  });
+
+  it('waits more than 5 s for another process to let go of the database', async () => {
+    olderDatabase();
+    const sqlite = createRequire(import.meta.url).resolve('better-sqlite3');
+    const holder = spawn(process.execPath, ['-e', `
+      const Database = require(${JSON.stringify(sqlite)});
+      const db = new Database(${JSON.stringify(dbPath)});
+      db.exec('BEGIN IMMEDIATE');
+      process.stdout.write('locked');
+      setTimeout(() => db.exec('COMMIT'), 6500);
+    `], { stdio: ['ignore', 'pipe', 'inherit'] });
+    const exited = once(holder, 'exit');
+    await once(holder.stdout!, 'data');
+
+    const started = Date.now();
+    const db = initDatabase();
+
+    // It was the lock that held it up.
+    expect(Date.now() - started).toBeGreaterThan(5000);
+    expectInSync(db);
+    expect(matching(db, 'alpha')).toEqual(['a']);
+    expect(stderrLines()).toEqual([expect.stringMatching(/^episodic-memory: built .*\b3 exchange/)]);
+    db.close();
+    await exited;
+  }, 30_000);
 
   it('an older plugin version keeps it current', () => {
     initDatabase().close();

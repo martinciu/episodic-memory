@@ -24883,12 +24883,17 @@ function indexState(db) {
   const found = countInSchema(db, TABLES, triggers);
   if (found === 0) return "missing";
   if (found < TABLES.length + triggers.length) return "damaged";
-  const counts = db.prepare(
-    `SELECT (SELECT count(*) FROM exchanges) AS exchanges,
-            (SELECT count(*) FROM text_index_rows) AS mapped,
-            (SELECT count(*) FROM text_index) AS entries`
-  ).get();
-  return counts.mapped === counts.exchanges && counts.entries === counts.exchanges ? "current" : "damaged";
+  try {
+    const counts = db.prepare(
+      `SELECT (SELECT count(*) FROM exchanges) AS exchanges,
+              (SELECT count(*) FROM text_index_rows) AS mapped,
+              (SELECT count(*) FROM text_index) AS entries`
+    ).get();
+    return counts.mapped === counts.exchanges && counts.entries === counts.exchanges ? "current" : "damaged";
+  } catch (error51) {
+    if (/^SQLITE_(BUSY|LOCKED)/.test(error51.code ?? "")) throw error51;
+    return "damaged";
+  }
 }
 function buildTextIndex(db) {
   db.exec(`
