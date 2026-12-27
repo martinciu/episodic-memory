@@ -21,7 +21,7 @@ Search now puts the conversation you're after closer to the top: it ranks by mea
 `vector` mode and searches for several concepts at once return what they did before.
 
 ### How much better
-We replayed 300 real searches in the default mode, each against only the conversations from before it was asked, on the previous version and on this one. Claude graded the 5,481 results without seeing which version had found what. The score (nDCG@10, from 0 to 1) says how close to the top the relevant conversations are. It covers the 253 searches that had any relevant result: 56 short (up to 4 words) and 197 long.
+We replayed 300 real searches in the default mode, each against only the conversations from before it was asked, on the previous version and on this one. Claude graded 5,481 results, pooled from these two versions and the variants we tried, without seeing which version had found what. The score (nDCG@10, from 0 to 1) says how close to the top the relevant conversations are. It covers the 253 searches that had any relevant result: 56 short (up to 4 words) and 197 long.
 
 | | before | now |
 | --- | ---: | ---: |

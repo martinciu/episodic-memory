@@ -113,6 +113,10 @@ describe('MCP search tool', () => {
         { type: 'array', minItems: 2, maxItems: 5 },
       ],
     });
+    // A client sees only the listed schema, never the descriptions on the zod one.
+    expect(searchTool?.inputSchema?.properties?.mode).toMatchObject({
+      description: expect.stringContaining('"both"'),
+    });
   });
 
   it('accepts single-concept searches without using the user database', async () => {

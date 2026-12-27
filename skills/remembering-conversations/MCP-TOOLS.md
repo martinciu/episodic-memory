@@ -20,7 +20,7 @@ Search your episodic memory of past Claude Code, Codex, and opencode conversatio
 | `project` | `string` | No | Only return this project, by the exact name shown in results. Includes its subagent runs |
 | `session_id` | `string` | No | Only return this session (exact match) |
 | `git_branch` | `string` | No | Only return this git branch (exact match) |
-| `include_sidechains` | `boolean` | No | Include subagent and workflow conversations, ranked below main-thread matches (default: `true`) |
+| `include_sidechains` | `boolean` | No | Include subagent and workflow conversations, ranked just below equally relevant main-thread matches (default: `true`) |
 | `response_format` | `"markdown"` \| `"json"` | No | Output format (default: `"markdown"`) |
 
 ### Search Modes

@@ -512,7 +512,7 @@ Search indexed conversations by meaning, by words, or both.
 - `project` (string, optional): Only this project, by the exact name shown in results. Includes the project's subagent runs unless `include_sidechains` is `false`
 - `session_id` (string, optional): Only this session (exact match)
 - `git_branch` (string, optional): Only this git branch (exact match)
-- `include_sidechains` (boolean): Include subagent/workflow (sidechain) conversations, de-ranked below main-thread matches (default: `true`; set `false` to search only the main thread)
+- `include_sidechains` (boolean): Include subagent/workflow (sidechain) conversations, ranked just below equally relevant main-thread matches (default: `true`; set `false` to search only the main thread)
 - `response_format` ('markdown' | 'json'): Output format (default: 'markdown')
 
 **Search modes:**
@@ -523,7 +523,7 @@ Search indexed conversations by meaning, by words, or both.
 
 **How words match** (in `text`, and in the word half of `both`):
 
-- Case and diacritics don't matter: `lodz` finds `Łódź`.
+- Case and diacritics don't matter: `lodz` finds `Łódź`. Letters like `ø`, `đ` and `ß` must be typed as written.
 - Punctuation separates words. An exact name such as `better-sqlite3` also counts as a whole, so text that has it as written usually ranks first.
 - A word of 5 or more characters without a digit also finds words that begin like it: its last two characters may differ, and at least four must be the same. `cache` also finds `caching`. The exact word counts for more.
 - Other words find only themselves: `log` doesn't find `logging`, and a short git SHA doesn't find the full one.
