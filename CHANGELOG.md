@@ -10,13 +10,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 On a Mac, the archive no longer needs a second full copy of every conversation. Archived transcripts now share disk space with the originals, and one command does the same for the copies you already have.
 
 ### Changed
-- **New archive copies take almost no extra disk space on macOS (APFS).** Sync and the `index` commands now clone a transcript instead of copying it: the two files share the same disk blocks until one of them changes. In a test, the clone of a 300 MB file took no extra space. An archived conversation is still a complete file of its own, so it stays when Claude Code deletes the original. Where the disk can't do that, you get a plain copy as before (#25; based on obra/episodic-memory#225).
+- **New archive copies take almost no extra disk space on macOS (APFS).** Sync and the `index` commands now clone a transcript instead of copying it: the two files share their disk blocks, and only the parts that change later take space of their own. In a test, the clone of a 300 MB file took no extra space. An archived conversation is still a complete file of its own: when Claude Code deletes the original, it stays, and from then on it takes its full size. Where the disk can't do that, you get a plain copy as before (#25; based on obra/episodic-memory#225).
+- **A mistyped or misplaced argument of `index` no longer starts a full index run.** `index --dry-run --prune` and `index verify`, for example, now name the argument and exit 1. Before, they indexed everything new, Claude summaries included. The command comes first, then its options; `--no-summaries`, `--concurrency` and `-c` still work without a command (#25).
 
 ### Added
-- **`index --reclone` makes the copies already in your archive share disk space with their originals.** It replaces only files that are identical to their original, byte for byte, and leaves everything else alone: conversations whose original is gone or has changed, summaries, and the index. Run it with `--dry-run` first to see how many files that concerns. It needs macOS and an archive on an APFS volume, and says so if it can't run. You can interrupt it and run it again (#25).
+- **`index --reclone` makes the copies already in your archive share disk space with their originals.** It replaces only files that are identical to their original, byte for byte, and leaves everything else alone: conversations whose original is gone or has changed, summaries, and the index. Run it with `--dry-run` first to see how many files that concerns. It needs macOS, with the archive and the originals on the same APFS volume. You can interrupt it and run it again (#25).
+
+### Fixed
+- **Sync no longer misses lines that a session writes while its transcript is being copied.** The copy could count as current without them, and if the session wrote nothing more, they never reached the archive or the index. Now the next sync copies the file again (#25).
 
 ### After upgrading
-On a Mac, run `episodic-memory index --reclone --dry-run`, then `episodic-memory index --reclone`, once. On one Mac, 13,872 of 14,170 archived transcripts (17.6 GB) had an original of the same size. Compare `df` before and after to see what it gave you; the free space can take a while to show, because Time Machine's local snapshots can still hold the old blocks. Your index needs no repair or re-embedding.
+On a Mac, run `episodic-memory index --reclone --dry-run`, then `episodic-memory index --reclone`, once. If it prints `sync already running`, it did nothing: run it again once that sync has finished. On one Mac, 13,872 of 14,170 archived transcripts, 17.6 GB in total, had an original of the same size, and that is the most that could be shared there. Compare `df` before and after to see what it gave you; the free space can take a while to show, because Time Machine's local snapshots can still hold the old blocks. Your index needs no repair or re-embedding.
 
 ## [1.6.0-martinciu.7] - 2026-12-27 (fork: martinciu/episodic-memory)
 

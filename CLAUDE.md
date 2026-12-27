@@ -118,9 +118,13 @@ The index is derived data. Damage to it must never stop writes to `exchanges`: a
 
 ### Cloning into the archive
 
-Every transcript copy into the archive goes through `cloneOrCopyFile()`. On macOS that is `/bin/cp -c`, and **`cp -c` exits 0 even when it made a full copy**, for example on a volume that can't clone. Its exit code proves nothing: call `canCloneIn()` before you rely on a clone, and never report that a file was cloned, or space freed, because `cp` succeeded.
+Transcripts are copied into the archive with `cloneOrCopyFile()`; the one exception is the fallback after a failed rename in `copyIfNewer()`, which is a plain copy on purpose. On macOS that is `/bin/cp -c`, and **`cp -c` exits 0 even when it made a full copy**, for example on a volume that can't clone or from one volume to another. Never report that a file was cloned, or space freed, because `cp` succeeded. What proves a clone is its mtime: a clone keeps the one of its source, a full copy gets the current time. `canCloneIn()` uses that to test a folder before a run, but it answers only for that folder's volume: a project folder can be a link to another one, so `reclone.ts` checks each file too.
 
-Before you replace an archived file with a clone, compare the clone with it, not the original: a live session can append to the original at any moment, and the archive may hold the only copy of a text. Then set the archived file's mtime on the clone and rename it into place, as `reclone.ts` does. CI runs on Ubuntu only, so the tests that make real clones run only on a Mac.
+`cp -c` also copies file flags, so the clone of a locked file is locked, and can't be renamed, refreshed or removed. `cloneOrCopyFile()` unlocks it.
+
+Before you replace an archived file with a copy that should have the same content, compare the clone with it, not the original: a live session can append to the original at any moment, and the archive may hold the only copy of a text. Then set the archived file's mtime on the clone, rounded up to a whole millisecond, and rename it into place, as `reclone.ts` does. For the same reason `copyIfNewer()` reads the original's mtime before the copy, not after it.
+
+CI runs on Ubuntu only, so the tests that make real clones run only on a Mac.
 
 ### `dist/` is committed
 
