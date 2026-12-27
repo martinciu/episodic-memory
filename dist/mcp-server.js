@@ -24851,6 +24851,172 @@ var EMBEDDING_DIM = 1024;
 // src/message-size.ts
 var DEFAULT_MAX_MESSAGE_BYTES = 256 * 1024;
 
+// src/text-index.ts
+var TABLES = ["text_index", "text_index_rows"];
+var SHADOW_TABLES = ["text_index_data", "text_index_idx", "text_index_docsize", "text_index_config"];
+var folded = (column) => `replace(replace(${column}, '\u0142', 'l'), '\u0141', 'L')`;
+function foldForIndex(text) {
+  return text.replaceAll("\u0142", "l").replaceAll("\u0141", "L");
+}
+var TERM = /[\p{L}\p{N}\p{Co}]+/gu;
+var MAX_QUERY_TERMS = 64;
+var quoted = (text) => `"${text.replaceAll('"', '""')}"`;
+function buildTextQuery(query) {
+  const text = foldForIndex(query.normalize("NFC").toLowerCase());
+  const terms = new Set([...new Set(text.match(TERM))].slice(0, MAX_QUERY_TERMS));
+  if (terms.size === 0) return null;
+  const alternatives = /* @__PURE__ */ new Set();
+  for (const term of terms) {
+    alternatives.add(quoted(term));
+    const characters = [...term];
+    if (characters.length >= 5 && !/\p{N}/u.test(term)) {
+      alternatives.add(`${quoted(characters.slice(0, Math.max(4, characters.length - 2)).join(""))}*`);
+    }
+  }
+  let budget = MAX_QUERY_TERMS;
+  for (const word of new Set(text.split(/[\s\0]+/))) {
+    const inWord = word.match(TERM) ?? [];
+    if (inWord.length > 1 && inWord.length <= budget && inWord.every((term) => terms.has(term))) {
+      alternatives.add(quoted(word));
+      budget -= inWord.length;
+    }
+  }
+  return [...alternatives].join(" OR ");
+}
+var removeEntry = (id) => `
+  DELETE FROM text_index WHERE rowid IN (SELECT entry FROM text_index_rows WHERE exchange_id = ${id});
+  DELETE FROM text_index_rows WHERE exchange_id = ${id};`;
+var ADD_ENTRY = `
+  INSERT INTO text_index_rows (exchange_id) VALUES (new.id);
+  INSERT INTO text_index (rowid, user_message, assistant_message)
+  SELECT entry, ${folded("new.user_message")}, ${folded("new.assistant_message")}
+  FROM text_index_rows WHERE exchange_id = new.id;`;
+var TRIGGERS = {
+  // A REPLACE doesn't fire delete triggers, so the entry of a replaced row has to go here.
+  text_index_before_insert: `BEFORE INSERT ON exchanges BEGIN ${removeEntry("new.id")} END`,
+  text_index_after_insert: `AFTER INSERT ON exchanges BEGIN ${ADD_ENTRY} END`,
+  text_index_after_delete: `AFTER DELETE ON exchanges BEGIN ${removeEntry("old.id")} END`,
+  text_index_after_update: `AFTER UPDATE OF id, user_message, assistant_message ON exchanges BEGIN ${removeEntry("old.id")} ${ADD_ENTRY} END`
+};
+function inSchema(db, names) {
+  const rows = db.prepare(
+    `SELECT name FROM sqlite_master
+     WHERE type IN ('table', 'trigger') AND name IN (${names.map(() => "?").join(", ")})`
+  ).all(...names);
+  return new Set(rows.map((row) => row.name));
+}
+function hasTextIndex(db) {
+  return inSchema(db, TABLES).size === TABLES.length;
+}
+var messageOf = (error51) => error51 instanceof Error ? error51.message : String(error51);
+var hasCode = (error51, code) => code.test(error51?.code ?? "");
+var isBusy = (error51) => hasCode(error51, /^SQLITE_(BUSY|LOCKED)/);
+var isIndexDamage = (error51) => hasCode(error51, /^SQLITE_CORRUPT/);
+function indexState(db) {
+  const tables = [...TABLES, ...SHADOW_TABLES];
+  const triggers = Object.keys(TRIGGERS);
+  const found = inSchema(db, [...tables, ...triggers]);
+  if (found.size === 0) return { state: "missing" };
+  const missing = (names) => names.filter((name) => !found.has(name));
+  const isGone = (names) => `${names.join(", ")} missing`;
+  const goneTables = missing(tables);
+  if (goneTables.length > 0) return { state: "damaged", reason: isGone(goneTables), unusable: true };
+  let counts;
+  try {
+    counts = db.prepare(
+      `SELECT (SELECT count(*) FROM exchanges) AS exchanges,
+              (SELECT count(*) FROM text_index_rows) AS mapped,
+              (SELECT count(*) FROM text_index) AS entries`
+    ).get();
+  } catch (error51) {
+    if (isBusy(error51)) throw error51;
+    return { state: "damaged", reason: messageOf(error51), unusable: true };
+  }
+  const goneTriggers = missing(triggers);
+  if (goneTriggers.length > 0) return { state: "damaged", reason: isGone(goneTriggers), unusable: false };
+  if (counts.mapped !== counts.exchanges || counts.entries !== counts.exchanges) {
+    const reason = `${counts.mapped} mapped and ${counts.entries} indexed for ${counts.exchanges} exchange(s)`;
+    return { state: "damaged", reason, unusable: false };
+  }
+  return { state: "current" };
+}
+function buildTextIndex(db) {
+  db.exec(`
+    CREATE TABLE text_index_rows (entry INTEGER PRIMARY KEY, exchange_id TEXT NOT NULL UNIQUE);
+    CREATE VIRTUAL TABLE text_index USING fts5(
+      user_message, assistant_message,
+      content='', contentless_delete=1, tokenize="unicode61 remove_diacritics 2"
+    );
+  `);
+  for (const [name, body] of Object.entries(TRIGGERS)) {
+    db.exec(`CREATE TRIGGER ${name} ${body}`);
+  }
+  const { changes } = db.prepare("INSERT INTO text_index_rows (exchange_id) SELECT id FROM exchanges").run();
+  db.exec(`
+    INSERT INTO text_index (rowid, user_message, assistant_message)
+    SELECT r.entry, ${folded("e.user_message")}, ${folded("e.assistant_message")}
+    FROM text_index_rows r CROSS JOIN exchanges e ON e.id = r.exchange_id
+    ORDER BY r.entry
+  `);
+  return changes;
+}
+function dropTriggers(db) {
+  const triggers = db.prepare(
+    `SELECT name FROM sqlite_master
+     WHERE type = 'trigger' AND tbl_name = 'exchanges' AND name GLOB 'text_index_*'`
+  ).all();
+  for (const { name } of triggers) db.exec(`DROP TRIGGER "${name}"`);
+}
+function dropTextIndex(db) {
+  dropTriggers(db);
+  for (const name of [...TABLES, ...SHADOW_TABLES]) db.exec(`DROP TABLE IF EXISTS ${name}`);
+}
+function discardTextIndex(db) {
+  db.transaction(() => {
+    dropTriggers(db);
+    db.exec("DROP TABLE IF EXISTS text_index_rows");
+  }).immediate();
+}
+var buildErrors = /* @__PURE__ */ new WeakMap();
+function textIndexError(db) {
+  return buildErrors.get(db);
+}
+function ensureTextIndex(db) {
+  let found;
+  try {
+    found = indexState(db);
+    if (found.state === "current") return;
+    db.pragma("busy_timeout = 60000");
+    const report = db.transaction(() => {
+      const before = indexState(db);
+      found = before;
+      if (before.state === "current") return null;
+      dropTextIndex(db);
+      const exchanges = buildTextIndex(db);
+      if (before.state !== "damaged") {
+        return exchanges > 0 ? `built the text index over ${exchanges} exchange(s)` : null;
+      }
+      const after = indexState(db);
+      return `rebuilt the text index over ${exchanges} exchange(s) (${before.reason})` + (after.state === "damaged" ? `, but it is still wrong: ${after.reason}` : "");
+    }).immediate();
+    if (report) console.error(`episodic-memory: ${report}`);
+  } catch (error51) {
+    buildErrors.set(db, error51);
+    console.error(
+      `episodic-memory: could not build the text index, will try again the next time the database is opened: ${messageOf(error51)}`
+    );
+    if (found?.state === "damaged" && found.unusable && !isBusy(error51)) {
+      try {
+        discardTextIndex(db);
+      } catch (discardError) {
+        console.error(`episodic-memory: could not switch the damaged text index off: ${messageOf(discardError)}`);
+      }
+    }
+  } finally {
+    db.pragma("busy_timeout = 5000");
+  }
+}
+
 // src/db.ts
 function migrateSchema(db) {
   const columns = db.prepare(`SELECT name FROM pragma_table_info('exchanges')`).all();
@@ -25056,7 +25222,27 @@ function initDatabase() {
     CREATE INDEX IF NOT EXISTS idx_tool_exchange ON tool_calls(exchange_id)
   `);
   correctSubagentProjects(db);
+  ensureTextIndex(db);
   return db;
+}
+
+// src/rank-fusion.ts
+var TEXT_WEIGHT = 1;
+var RANK_OFFSET = 60;
+var UNRANKED = Number.MAX_SAFE_INTEGER;
+function fuseByRank(vectorRows, textRows, textWeight = TEXT_WEIGHT) {
+  const fused = /* @__PURE__ */ new Map();
+  vectorRows.forEach((row, index) => {
+    const vectorRank = index + 1;
+    fused.set(row.id, { row, score: 1 / (RANK_OFFSET + vectorRank), vectorRank, textRank: UNRANKED });
+  });
+  textRows.forEach((row, index) => {
+    const entry = fused.get(row.id) ?? { row, score: 0, vectorRank: UNRANKED, textRank: UNRANKED };
+    entry.textRank = index + 1;
+    entry.score += textWeight / (RANK_OFFSET + entry.textRank);
+    fused.set(row.id, entry);
+  });
+  return [...fused.values()].sort((a, b2) => b2.score - a.score || a.row.is_sidechain - b2.row.is_sidechain || a.vectorRank - b2.vectorRank || a.textRank - b2.textRank).map((entry) => entry.row);
 }
 
 // src/embeddings.ts
@@ -25168,6 +25354,7 @@ function withoutCarriageReturn(line) {
 
 // src/search.ts
 var SIDECHAIN_DISTANCE_PENALTY = 0.05;
+var SIDECHAIN_TEXT_PENALTY = 0.1;
 function buildSearchFilters(options) {
   const parts = [];
   const params = [];
@@ -25196,25 +25383,8 @@ function buildSearchFilters(options) {
     params
   };
 }
-function escapeLikePattern(term) {
-  return term.replace(/\\/g, "\\\\").replace(/%/g, "\\%").replace(/_/g, "\\_");
-}
-function tokenizeTextQuery(query) {
-  return query.trim().split(/\s+/).filter((t) => t.length > 0);
-}
-function buildTextMatchClause(query) {
-  const tokens = tokenizeTextQuery(query);
-  const terms = tokens.length > 0 ? tokens : [""];
-  const parts = [];
-  const params = [];
-  for (const term of terms) {
-    parts.push(
-      `(e.user_message LIKE ? ESCAPE '\\' OR e.assistant_message LIKE ? ESCAPE '\\')`
-    );
-    const pattern = `%${escapeLikePattern(term)}%`;
-    params.push(pattern, pattern);
-  }
-  return { sql: parts.join(" AND "), params };
+function buildSidechainClause(options) {
+  return options.include_sidechains === false ? "AND e.is_sidechain = 0" : "";
 }
 var EXCHANGE_SELECT_COLUMNS = `
         e.id,
@@ -25277,13 +25447,44 @@ function validateISODate(dateStr, paramName) {
     throw new Error(`Invalid ${paramName} date: "${dateStr}". Not a valid calendar date.`);
   }
 }
-async function searchConversations(query, options = {}) {
-  const { limit = 10, mode = "both", after, before } = options;
-  const includeSidechains = options.include_sidechains !== false;
-  const sidechainClause = includeSidechains ? "" : "AND e.is_sidechain = 0";
-  if (after) validateISODate(after, "--after");
-  if (before) validateISODate(before, "--before");
-  const db = initDatabase();
+function searchByWords(db, query, options, count) {
+  const match = buildTextQuery(query);
+  if (!match) return [];
+  const { sql: filterClause, params: filterParams } = buildSearchFilters(options);
+  return db.prepare(`
+    SELECT ${EXCHANGE_SELECT_COLUMNS}
+    FROM (
+      SELECT e.id, e.timestamp, bm25(text_index) * (1 - ? * e.is_sidechain) AS score
+      FROM text_index
+      CROSS JOIN text_index_rows AS r ON r.entry = text_index.rowid
+      CROSS JOIN exchanges AS e ON e.id = r.exchange_id
+      WHERE text_index MATCH ?
+        ${buildSidechainClause(options)}
+        ${filterClause}
+      ORDER BY score, e.timestamp DESC, e.id
+      LIMIT ?
+    ) AS ranked
+    JOIN exchanges AS e ON e.id = ranked.id
+    ORDER BY ranked.score, ranked.timestamp DESC, ranked.id
+  `).all(SIDECHAIN_TEXT_PENALTY, match, ...filterParams, count);
+}
+function tryWords(db, query, options, count) {
+  const withReason = (problem, cause) => ({ problem: cause instanceof Error ? `${problem} (${cause.message})` : problem, cause });
+  if (!hasTextIndex(db)) return withReason("the text index couldn't be built", textIndexError(db));
+  try {
+    return { rows: searchByWords(db, query, options, count) };
+  } catch (error51) {
+    if (!isIndexDamage(error51)) throw error51;
+    try {
+      discardTextIndex(db);
+    } catch {
+    }
+    return withReason("the text index is damaged", error51);
+  }
+}
+async function findRows(db, query, options) {
+  const { limit = 10, mode = "both" } = options;
+  const sidechainClause = buildSidechainClause(options);
   let results = [];
   const { sql: filterClause, params: filterParams } = buildSearchFilters(options);
   if (mode === "vector" || mode === "both") {
@@ -25311,35 +25512,38 @@ async function searchConversations(query, options = {}) {
       ...filterParams,
       SIDECHAIN_DISTANCE_PENALTY
     );
-    if (results.length > limit) {
+    if (mode === "vector") {
       results = results.slice(0, limit);
     }
   }
   if (mode === "text" || mode === "both") {
-    const { sql: textMatchSql, params: textMatchParams } = buildTextMatchClause(query);
-    const textStmt = db.prepare(`
-      SELECT
-        ${EXCHANGE_SELECT_COLUMNS}
-      FROM exchanges AS e
-      WHERE ${textMatchSql}
-        ${sidechainClause}
-        ${filterClause}
-      ORDER BY e.is_sidechain ASC, e.timestamp DESC
-      LIMIT ?
-    `);
-    const textResults = textStmt.all(...textMatchParams, ...filterParams, limit);
-    if (mode === "both") {
-      const seenIds = new Set(results.map((r) => r.id));
-      for (const textResult of textResults) {
-        if (!seenIds.has(textResult.id)) {
-          results.push(textResult);
-        }
-      }
+    const words = tryWords(db, query, options, mode === "both" ? limit * 3 : limit);
+    if ("rows" in words) {
+      results = mode === "both" ? fuseByRank(results, words.rows).slice(0, limit) : words.rows;
+    } else if (mode === "text") {
+      throw new Error(
+        `Text search isn't available: ${words.problem}. The next search tries to build it again.`,
+        words.cause === void 0 ? void 0 : { cause: words.cause }
+      );
     } else {
-      results = textResults;
+      const warn = options.onWarning ?? ((message) => console.error(`episodic-memory: ${message}`));
+      warn(`${words.problem}, so this search went by meaning only`);
+      results = results.slice(0, limit);
     }
   }
-  db.close();
+  return results;
+}
+async function searchConversations(query, options = {}) {
+  const { after, before } = options;
+  if (after) validateISODate(after, "--after");
+  if (before) validateISODate(before, "--before");
+  const db = initDatabase();
+  let results;
+  try {
+    results = await findRows(db, query, options);
+  } finally {
+    db.close();
+  }
   return results.map((row) => {
     const exchange = exchangeFromRow(row);
     const summaryPath = row.archive_path.replace(".jsonl", "-summary.txt");
@@ -27327,12 +27531,13 @@ function formatCursorConversationAsMarkdown(lines) {
 }
 
 // src/version.ts
-var VERSION = "1.6.0-martinciu.6";
+var VERSION = "1.6.0-martinciu.7";
 
 // src/mcp-server.ts
 import fs5 from "fs";
 var SearchModeEnum = external_exports.enum(["vector", "text", "both"]);
 var ResponseFormatEnum = external_exports.enum(["markdown", "json"]);
+var SEARCH_MODE_DESCRIPTION = 'Search mode (default: "both"). "vector": by meaning. "text": by words. Exchanges that have some of the words, best matches first, ignoring case and Latin diacritics; an exact name such as better-sqlite3 usually ranks first; a word of 5 or more characters without a digit also finds words that begin like it; a word is not found in the middle of a longer one, and a short git SHA does not find the full one; a result does not prove that all the words are there. "both": the two lists merged by rank, at most `limit` results. Percentages cover meaning only, so they are not in descending order, and word-only matches have none. Only used for single-concept searches.';
 var SearchInputSchema = external_exports.object({
   query: external_exports.union([
     external_exports.string().min(2, "Query must be at least 2 characters"),
@@ -27340,9 +27545,7 @@ var SearchInputSchema = external_exports.object({
   ]).describe(
     "Search query - string for single concept, array of strings for multi-concept AND search"
   ),
-  mode: SearchModeEnum.default("both").describe(
-    'Search mode: "vector" for semantic similarity, "text" for exact matching, "both" for combined (default: "both"). Only used for single-concept searches.'
-  ),
+  mode: SearchModeEnum.default("both").describe(SEARCH_MODE_DESCRIPTION),
   limit: external_exports.number().int().min(1).max(50).default(10).describe("Maximum number of results to return (default: 10)"),
   after: external_exports.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Date must be in YYYY-MM-DD format").optional().describe("Only return conversations after this date (YYYY-MM-DD format)"),
   before: external_exports.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Date must be in YYYY-MM-DD format").optional().describe("Only return conversations before this date (YYYY-MM-DD format)"),
@@ -27350,7 +27553,7 @@ var SearchInputSchema = external_exports.object({
   session_id: external_exports.string().min(1).optional().describe("Filter by session ID (exact match)"),
   git_branch: external_exports.string().min(1).optional().describe("Filter by git branch name (exact match)"),
   include_sidechains: external_exports.boolean().default(true).describe(
-    "Include subagent/workflow (sidechain) conversations, de-ranked below main-thread matches (default: true). Set false to search only the main thread."
+    "Include subagent/workflow (sidechain) conversations, ranked just below equally relevant main-thread matches (default: true). Set false to search only the main thread."
   ),
   response_format: ResponseFormatEnum.default("markdown").describe(
     'Output format: "markdown" for human-readable or "json" for machine-readable (default: "markdown")'
@@ -27383,7 +27586,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
     tools: [
       {
         name: "search",
-        description: `Gives you memory across sessions. You don't automatically remember past Claude Code, Codex, Cursor, and opencode conversations - this tool restores context by searching them. Use BEFORE every task to recover decisions, solutions, and avoid reinventing work. Single string for semantic search or array of 2-5 concepts for precise AND matching. Subagent and workflow (sidechain) conversations are searched by default, de-ranked below main-thread matches; pass include_sidechains=false to search only the main thread. Returns ranked results with project, date, snippets, and file paths.`,
+        description: `Gives you memory across sessions. You don't automatically remember past Claude Code, Codex, Cursor, and opencode conversations - this tool restores context by searching them. Use BEFORE every task to recover decisions, solutions, and avoid reinventing work. Single string for search by meaning and words (by default) or array of 2-5 concepts for precise AND matching. Subagent and workflow (sidechain) conversations are searched by default, ranked just below equally relevant main-thread matches; pass include_sidechains=false to search only the main thread. Returns ranked results with project, date, snippets, and file paths.`,
         inputSchema: {
           type: "object",
           properties: {
@@ -27393,14 +27596,14 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
                 { type: "array", items: { type: "string", minLength: 2 }, minItems: 2, maxItems: 5 }
               ]
             },
-            mode: { type: "string", enum: ["vector", "text", "both"], default: "both" },
+            mode: { type: "string", enum: ["vector", "text", "both"], default: "both", description: SEARCH_MODE_DESCRIPTION },
             limit: { type: "number", minimum: 1, maximum: 50, default: 10 },
             after: { type: "string", pattern: "^\\d{4}-\\d{2}-\\d{2}$" },
             before: { type: "string", pattern: "^\\d{4}-\\d{2}-\\d{2}$" },
             project: { type: "string", minLength: 1, description: "Filter by project name (exact match)" },
             session_id: { type: "string", minLength: 1, description: "Filter by session ID (exact match)" },
             git_branch: { type: "string", minLength: 1, description: "Filter by git branch name (exact match)" },
-            include_sidechains: { type: "boolean", default: true, description: "Include subagent/workflow (sidechain) conversations, de-ranked below main-thread matches (default: true)" },
+            include_sidechains: { type: "boolean", default: true, description: "Include subagent/workflow (sidechain) conversations, ranked just below equally relevant main-thread matches (default: true)" },
             response_format: { type: "string", enum: ["markdown", "json"], default: "markdown" }
           },
           required: ["query"],
@@ -27469,6 +27672,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           resultText = await formatMultiConceptResults(results, params.query);
         }
       } else {
+        let warning;
         const options = {
           mode: params.mode,
           limit: params.limit,
@@ -27477,7 +27681,11 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           project: params.project,
           session_id: params.session_id,
           git_branch: params.git_branch,
-          include_sidechains: params.include_sidechains
+          include_sidechains: params.include_sidechains,
+          // A client never sees stderr, and would take a missing exact name for "never came up".
+          onWarning: (message) => {
+            warning = message;
+          }
         };
         const results = await searchConversations(params.query, options);
         if (params.response_format === "json") {
@@ -27489,13 +27697,17 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
                 snippet: r.snippet
               })),
               count: results.length,
-              mode: params.mode
+              mode: params.mode,
+              warning
+              // left out when undefined
             },
             null,
             2
           );
         } else {
-          resultText = await formatResults(results);
+          resultText = (warning ? `Note: ${warning}.
+
+` : "") + await formatResults(results);
         }
       }
       return {

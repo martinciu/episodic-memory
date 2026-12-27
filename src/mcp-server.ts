@@ -29,6 +29,17 @@ import fs from 'fs';
 const SearchModeEnum = z.enum(['vector', 'text', 'both']);
 const ResponseFormatEnum = z.enum(['markdown', 'json']);
 
+// Said once for both schemas: clients see the one that ListTools writes out, not the zod one.
+const SEARCH_MODE_DESCRIPTION =
+  'Search mode (default: "both"). "vector": by meaning. ' +
+  '"text": by words. Exchanges that have some of the words, best matches first, ignoring case and Latin diacritics; ' +
+  'an exact name such as better-sqlite3 usually ranks first; a word of 5 or more characters without a digit also finds ' +
+  'words that begin like it; a word is not found in the middle of a longer one, and a short git SHA does not find the full one; ' +
+  'a result does not prove that all the words are there. ' +
+  '"both": the two lists merged by rank, at most `limit` results. Percentages cover meaning only, ' +
+  'so they are not in descending order, and word-only matches have none. ' +
+  'Only used for single-concept searches.';
+
 const SearchInputSchema = z
   .object({
     query: z
@@ -42,9 +53,7 @@ const SearchInputSchema = z
       .describe(
         'Search query - string for single concept, array of strings for multi-concept AND search'
       ),
-    mode: SearchModeEnum.default('both').describe(
-      'Search mode: "vector" for semantic similarity, "text" for exact matching, "both" for combined (default: "both"). Only used for single-concept searches.'
-    ),
+    mode: SearchModeEnum.default('both').describe(SEARCH_MODE_DESCRIPTION),
     limit: z
       .number()
       .int()
@@ -81,7 +90,7 @@ const SearchInputSchema = z
       .boolean()
       .default(true)
       .describe(
-        'Include subagent/workflow (sidechain) conversations, de-ranked below main-thread matches (default: true). Set false to search only the main thread.'
+        'Include subagent/workflow (sidechain) conversations, ranked just below equally relevant main-thread matches (default: true). Set false to search only the main thread.'
       ),
     response_format: ResponseFormatEnum.default('markdown').describe(
       'Output format: "markdown" for human-readable or "json" for machine-readable (default: "markdown")'
@@ -144,7 +153,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
     tools: [
       {
         name: 'search',
-        description: `Gives you memory across sessions. You don't automatically remember past Claude Code, Codex, Cursor, and opencode conversations - this tool restores context by searching them. Use BEFORE every task to recover decisions, solutions, and avoid reinventing work. Single string for semantic search or array of 2-5 concepts for precise AND matching. Subagent and workflow (sidechain) conversations are searched by default, de-ranked below main-thread matches; pass include_sidechains=false to search only the main thread. Returns ranked results with project, date, snippets, and file paths.`,
+        description: `Gives you memory across sessions. You don't automatically remember past Claude Code, Codex, Cursor, and opencode conversations - this tool restores context by searching them. Use BEFORE every task to recover decisions, solutions, and avoid reinventing work. Single string for search by meaning and words (by default) or array of 2-5 concepts for precise AND matching. Subagent and workflow (sidechain) conversations are searched by default, ranked just below equally relevant main-thread matches; pass include_sidechains=false to search only the main thread. Returns ranked results with project, date, snippets, and file paths.`,
         inputSchema: {
           type: 'object',
           properties: {
@@ -154,14 +163,14 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
                 { type: 'array', items: { type: 'string', minLength: 2 }, minItems: 2, maxItems: 5 },
               ],
             },
-            mode: { type: 'string', enum: ['vector', 'text', 'both'], default: 'both' },
+            mode: { type: 'string', enum: ['vector', 'text', 'both'], default: 'both', description: SEARCH_MODE_DESCRIPTION },
             limit: { type: 'number', minimum: 1, maximum: 50, default: 10 },
             after: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$' },
             before: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$' },
             project: { type: 'string', minLength: 1, description: 'Filter by project name (exact match)' },
             session_id: { type: 'string', minLength: 1, description: 'Filter by session ID (exact match)' },
             git_branch: { type: 'string', minLength: 1, description: 'Filter by git branch name (exact match)' },
-            include_sidechains: { type: 'boolean', default: true, description: 'Include subagent/workflow (sidechain) conversations, de-ranked below main-thread matches (default: true)' },
+            include_sidechains: { type: 'boolean', default: true, description: 'Include subagent/workflow (sidechain) conversations, ranked just below equally relevant main-thread matches (default: true)' },
             response_format: { type: 'string', enum: ['markdown', 'json'], default: 'markdown' },
           },
           required: ['query'],
@@ -240,6 +249,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         }
       } else {
         // Single-concept search
+        let warning: string | undefined;
         const options: SearchOptions = {
           mode: params.mode,
           limit: params.limit,
@@ -249,6 +259,8 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           session_id: params.session_id,
           git_branch: params.git_branch,
           include_sidechains: params.include_sidechains,
+          // A client never sees stderr, and would take a missing exact name for "never came up".
+          onWarning: message => { warning = message; },
         };
 
         const results = await searchConversations(params.query, options);
@@ -263,12 +275,13 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
               })),
               count: results.length,
               mode: params.mode,
+              warning, // left out when undefined
             },
             null,
             2
           );
         } else {
-          resultText = await formatResults(results);
+          resultText = (warning ? `Note: ${warning}.\n\n` : '') + await formatResults(results);
         }
       }
 

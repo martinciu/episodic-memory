@@ -2,7 +2,7 @@
 
 > **Fork status**
 > This is a maintained fork of [obra/episodic-memory](https://github.com/obra/episodic-memory), tracking upstream (currently synced with its main branch at a432bcb, 14 commits after v1.6.0).
-> Differs from upstream: multilingual `Xenova/bge-m3` embeddings (1024 dimensions, CLS pooling) in place of the upstream English-only model; oversized messages are truncated rather than skipped at index time; `index prune` / `index vacuum`; honest similarity scores for text-only hits.
+> Differs from upstream: multilingual `Xenova/bge-m3` embeddings (1024 dimensions, CLS pooling) in place of the upstream English-only model; oversized messages are truncated rather than skipped at index time; `index prune` / `index vacuum`; honest similarity scores for text-only hits; word search ranked by relevance and merged with search by meaning.
 > Install from `episodic-memory@martinciu-forks` — not upstream's marketplace.
 
 Semantic search for Claude Code, Codex, Cursor, opencode, and Oh My Pi (OMP) conversations. Remember past discussions, decisions, and patterns.
@@ -186,7 +186,7 @@ episodic-memory index --cleanup
 
 # Search conversations
 episodic-memory search "React Router authentication"
-episodic-memory search --text "exact phrase"
+episodic-memory search --text "better-sqlite3"
 episodic-memory search --after 2025-09-01 "refactoring"
 
 # Display a conversation in readable format
@@ -385,7 +385,7 @@ Manual indexing tools for bulk operations and maintenance. See `episodic-memory 
 
 Common operations:
 - `--cleanup` - Index all unprocessed conversations
-- `--verify` - Check index health without repairing anything. Besides missing summaries and orphaned, outdated or corrupted files, it reports conversations that are out of step with the archive or missing from the index. Exits 1 when there is something to repair or a file is corrupted. If a sync is running, it prints `sync already running` and exits 0 without a report.
+- `--verify` - Check index health. It repairs nothing it reports. Like any command that opens the index, it does build the word index when that is missing or damaged. Besides missing summaries and orphaned, outdated or corrupted files, it reports conversations that are out of step with the archive or missing from the index. Exits 1 when there is something to repair or a file is corrupted. If a sync is running, it prints `sync already running` and exits 0 without a report.
 - `--repair` - Fix what `--verify` reports, except corrupted files, which it only lists. It replaces only the rows that changed, so it can be interrupted and run again: conversations it has finished stay repaired, and the next run does the rest.
 - `--no-summaries` - Works with both `--verify` and `--repair`: missing summaries aren't reported and no Claude calls are made. Put it after the command, as in `episodic-memory index --repair --no-summaries`.
 - `--prune` - Remove what is already indexed; the transcript files stay. Add `--dry-run` to see the counts first.
@@ -398,7 +398,7 @@ Conversations marked `DO NOT INDEX` (see [Excluding Conversations](#excluding-co
 
 ### `episodic-memory search`
 
-Search indexed conversations using semantic similarity or exact text matching. See `episodic-memory search --help` for full options.
+Search indexed conversations by meaning, by words, or both (the default). See `episodic-memory search --help` for full options.
 
 ### `episodic-memory show`
 
@@ -432,8 +432,8 @@ open output.html
 1. **Sync** - Copies conversation files from Claude Code and Codex transcript directories to archive; exports opencode sessions from SQLite into generated JSONL transcripts
 2. **Parse** - Extracts user-agent exchanges from Claude Code JSONL, Codex rollout JSONL, or opencode transcript JSONL
 3. **Embed** - Generates vector embeddings using Transformers.js (local, offline)
-4. **Index** - Stores in SQLite with sqlite-vec for fast similarity search
-5. **Search** - Semantic search using vector similarity or exact text matching
+4. **Index** - Stores in SQLite, with sqlite-vec for similarity search and an FTS5 full-text index for word search
+5. **Search** - Finds conversations by meaning (vector similarity), by words, or both at once
 
 ## Excluding Conversations
 
@@ -460,7 +460,7 @@ The marker can appear in any message (user or assistant) and excludes the entire
 Scripts that call Claude, such as automated reviews, can fill the index with near-identical prompts that crowd real conversations out of search results. Remove them by how they begin:
 
 ```bash
-# See what would go: number of prompts, conversations and projects (no writes)
+# See what would go: number of prompts, conversations and projects (deletes nothing)
 episodic-memory index prune --match "Review this change for security" --dry-run
 
 # Remove them, and keep prompts that start this way out from now on
@@ -484,7 +484,7 @@ When installed as a Claude Code, Codex, or opencode plugin, episodic-memory prov
 
 #### `search`
 
-Search indexed conversations using semantic similarity or exact text matching.
+Search indexed conversations by meaning, by words, or both.
 
 **Single-concept search**: Pass a string query
 ```json
@@ -512,15 +512,25 @@ Search indexed conversations using semantic similarity or exact text matching.
 - `project` (string, optional): Only this project, by the exact name shown in results. Includes the project's subagent runs unless `include_sidechains` is `false`
 - `session_id` (string, optional): Only this session (exact match)
 - `git_branch` (string, optional): Only this git branch (exact match)
-- `include_sidechains` (boolean): Include subagent/workflow (sidechain) conversations, de-ranked below main-thread matches (default: `true`; set `false` to search only the main thread)
+- `include_sidechains` (boolean): Include subagent/workflow (sidechain) conversations, ranked just below equally relevant main-thread matches (default: `true`; set `false` to search only the main thread)
 - `response_format` ('markdown' | 'json'): Output format (default: 'markdown')
 
-**Text-match behavior:** In `text` mode (and the text half of `both`), an exchange
-matches when every word of the query appears in it, in your message or the reply,
-in any order. Upper and lower case count as the same for ASCII letters, a word also
-matches inside a longer one, and there is no stemming. So `text` is best for exact
-strings (git SHAs, error codes) and a few words, rather than natural-language
-phrases. Use `vector` or `both` for descriptive queries.
+**Search modes:**
+
+- `both` (default) searches by meaning and by words, and merges the two lists by rank. It returns at most `limit` results, best first. The percentage shows similarity in meaning only, so percentages aren't in descending order, and results found only by words have none.
+- `text` finds exchanges that have some of the words, in your message or the reply, best matches first: more and rarer words count for more. A result doesn't prove that all the words are there.
+- `vector` searches by meaning only.
+
+If the word index can't be used, `both` searches by meaning only and says so (a line starting with `Note:`, or a `warning` field in JSON), `text` returns an error that gives the reason, and the next search tries to build the index again.
+
+**How words match** (in `text`, and in the word half of `both`):
+
+- Case doesn't matter. Diacritics don't matter in Latin letters: `lodz` finds `Łódź`. Letters like `ø`, `đ` and `ß` must be typed as written. So must Greek and Cyrillic letters: `елка` doesn't find `Ёлка`, and `Αθηνα` doesn't find `Αθήνα`.
+- Punctuation separates words. An exact name such as `better-sqlite3` also counts as a whole, so text that has its parts side by side usually ranks first. What separates them doesn't matter: `better sqlite3` counts as much as `better-sqlite3`. Quotes don't search for a phrase.
+- A word of 5 or more characters without a digit also finds words that begin like it: its last two characters may differ, and at least four must be the same. `cache` also finds `caching`. The exact word counts for more.
+- Other words find only themselves: `log` doesn't find `logging`, and a short git SHA doesn't find the full one.
+- A word isn't found in the middle of a longer one: `query` doesn't find `useQuery`. In languages written without spaces, such as Chinese and Japanese, a whole run of characters counts as one word, so `検索` doesn't find `データベース検索が遅い`. Use `both` or `vector` there.
+- Only the first 64 different words of a query count.
 
 **Sidechain conversations:** Work that happens inside subagents or `Workflow`
 runs is recorded as *sidechain* exchanges. These are searched by default and

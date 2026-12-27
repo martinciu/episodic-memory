@@ -110,6 +110,12 @@ The `exchanges.embedding_version` column tracks which encoder produced each row'
 
 If you change anything in the embedding pipeline (model, dtype, prefix, pooling, normalization, truncation), **bump `EMBEDDING_VERSION`**. That triggers automatic re-embedding for everyone on upgrade. Don't change pipeline behavior silently — search results would degrade against indexed vectors from the old pipeline.
 
+### The text index
+
+`src/text-index.ts` keeps an FTS5 index over `exchanges` current with triggers that live in the database. `initDatabase()` checks it on every open, by the names of its tables and triggers and by row counts, and never by their definitions. So **a change to a trigger body, `folded()` or the tokenizer doesn't reach databases that already have the index**, and the tests don't notice, because they start from fresh ones. Such a change needs a version number stored in the database and a rebuild when the stored one is lower. Don't compare the SQL text: two plugin versions open side by side would keep rebuilding each other's index. Keep the `text_index_` prefix for every trigger, because a rebuild drops them by it.
+
+The index is derived data. Damage to it must never stop writes to `exchanges`: an index that can't be used loses its triggers, and the next open builds a new one.
+
 ### `dist/` is committed
 
 Hand-edits to `dist/` get clobbered by `npm run build`. Always edit `src/`, then build, then commit both together. CI doesn't rebuild for you.
@@ -124,7 +130,9 @@ Tests use `mkdtempSync`, set `TEST_DB_PATH`/`TEST_PROJECTS_DIR`/`EPISODIC_MEMORY
 src/
   embeddings.ts          # encoder pipeline; query and exchange embedders
   embedding-migration.ts # version constant + lock + batch migration
-  search.ts              # vector + text search; multi-concept aggregation
+  search.ts              # vector + text search, fused in `both`; multi-concept aggregation
+  text-index.ts          # FTS5 index over exchanges, its triggers (built and repaired on open) and the query builder
+  rank-fusion.ts         # reciprocal rank fusion of the two lists of `both`
   indexer.ts             # incremental index from sources to vec_exchanges
   sync.ts / sync-cli.ts  # source→archive copy + index, with reentrancy guard
   summarizer.ts          # Claude Agent SDK calls; persistSession: false guard
