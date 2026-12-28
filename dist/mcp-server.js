@@ -27531,7 +27531,7 @@ function formatCursorConversationAsMarkdown(lines) {
 }
 
 // src/version.ts
-var VERSION = "1.6.0-martinciu.8";
+var VERSION = "1.6.0-martinciu.9";
 
 // src/mcp-server.ts
 import fs5 from "fs";

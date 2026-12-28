@@ -77,7 +77,9 @@ COMMANDS:
                  list, matched by project or folder name (subagents covers workflow
                  runs too). --project <name> removes one project with its subagent
                  runs. If any match, --match also keeps such prompts out from now on
-  --vacuum       Shrink the database file (reclaim freed pages)
+  --vacuum       Shrink the database file: shorten long texts in stored tool inputs
+                 to 300 characters (the archive keeps them in full), then reclaim
+                 freed pages
   --reclone      Make archived transcripts share disk space with their originals
                  (macOS, APFS only) [--dry-run]. Replaces only files that are
                  identical to their original; safe to interrupt and run again

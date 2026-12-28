@@ -51,7 +51,7 @@ function seedAndDelete({ rebuildIndex }: { rebuildIndex: boolean }): void {
 
 const OLD_INPUT = JSON.stringify({ command: 'x'.repeat(5000) + 'xylophonist' });
 
-/** One tool call with its full input, as versions before 1.6.0-martinciu.9 stored it. */
+/** One tool call with its full input, as 1.6.0-martinciu.8 and older stored it. */
 function seedOldToolInput(): void {
   const db = initDatabase();
   insertExchange(db, {
