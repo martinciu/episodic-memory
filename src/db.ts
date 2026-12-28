@@ -379,7 +379,7 @@ export function insertExchange(
         toolCall.id,
         toolCall.exchangeId,
         toolCall.toolName,
-        // Shortened: nothing reads this column back, and the archive has the full input.
+        // Shortened: nothing reads this column back, and the transcript has the full input.
         toolCall.toolInput ? serializeToolInput(toolCall.toolInput) : null,
         toolCall.toolResult || null,
         toolCall.isError ? 1 : 0,

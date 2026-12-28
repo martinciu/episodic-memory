@@ -298,7 +298,7 @@ export function insertExchange(db, exchange, embedding, toolNames) {
     `);
         for (const toolCall of exchange.toolCalls) {
             toolStmt.run(toolCall.id, toolCall.exchangeId, toolCall.toolName, 
-            // Shortened: nothing reads this column back, and the archive has the full input.
+            // Shortened: nothing reads this column back, and the transcript has the full input.
             toolCall.toolInput ? serializeToolInput(toolCall.toolInput) : null, toolCall.toolResult || null, toolCall.isError ? 1 : 0, toolCall.timestamp);
         }
     }

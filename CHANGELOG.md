@@ -10,14 +10,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 The index takes less disk space: it no longer keeps a second full copy of everything Claude passed to its tools, such as whole written files, long commands and subagent prompts. Your index needs no repair or re-embedding after the upgrade.
 
 ### Changed
-- **Tool inputs are stored with long texts shortened.** A text of more than 300 characters inside an input is cut to its first 299 and `…`; file paths, short commands and everything else stay as they are. Nothing in the plugin reads stored inputs back, so search, `show` and `read` work as before, and the archived transcript still has every input in full (#47).
+- **Tool inputs are stored with long texts shortened.** A text of more than 300 characters inside an input is cut to its first 299 and `…`; file paths, short commands and everything else stay as they are. Nothing in the plugin reads stored inputs back, so search, `show` and `read` work as before, and an up-to-date archive still has every input in full (#47).
 - **`index --vacuum` also shortens the inputs that older versions stored.** It does that first, prints how many tool calls it changed, and then shrinks the database file. A second run finds nothing left to shorten (#47).
 
 ### How much space
 In one 854 MB index, tool inputs take 238 MB, 28% of the file. By our calculation about 94 MB of that would be left, so the file would shrink by about 145 MB, and 67% of the tool calls would stay exactly as they are. This is a projection from the stored data: we haven't shortened a real index yet.
 
 ### After upgrading
-Run `episodic-memory index --vacuum` once. Until then only new tool calls are stored shortened. It needs temporary free space of about the size of the database. If it prints `sync already running`, it did nothing: run it again once that sync has finished. If you run your own SQL over `tool_input`, back up the database first: shortening can't be undone in the index, and the full inputs are then only in the archive.
+Run `episodic-memory index --vacuum` once. Until then only new tool calls are stored shortened. It needs temporary free space of about the size of the database. If it prints `sync already running`, it did nothing: run it again once that sync has finished. If you run your own SQL over `tool_input`, back up the database first: shortening can't be undone in the index, and the full inputs are then only in the archive, which gets the latest tool calls with the next sync.
 
 ## [1.6.0-martinciu.8] - 2026-12-27 (fork: martinciu/episodic-memory)
 

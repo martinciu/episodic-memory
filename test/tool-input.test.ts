@@ -169,6 +169,24 @@ describe('on a database', () => {
       for (const id of ['t0', 't4', 't5', 't6']) expect(JSON.parse(inputOf(id)!)).toEqual(shortened);
     });
 
+    it('keeps the finished batches when a later one fails, and the next run does the rest', () => {
+      storeOldRows([long, long, long, long]);
+      db.exec(`
+        CREATE TRIGGER no_update BEFORE UPDATE ON tool_calls WHEN old.id = 't3'
+        BEGIN SELECT RAISE(ABORT, 'no writes today'); END
+      `);
+
+      expect(() => shortenStoredToolInputs(db, 2)).toThrow('no writes today');
+
+      for (const id of ['t0', 't1']) expect(JSON.parse(inputOf(id)!)).toEqual(shortened);
+      // t2 was written before t3 failed, in the same batch.
+      for (const id of ['t2', 't3']) expect(inputOf(id)).toBe(long);
+
+      db.exec('DROP TRIGGER no_update');
+      expect(shortenStoredToolInputs(db, 2)).toBe(2);
+      for (const id of ['t2', 't3']) expect(JSON.parse(inputOf(id)!)).toEqual(shortened);
+    });
+
     it('changes nothing but tool_input', () => {
       storeOldRows([long, long]);
       const others = () => ({

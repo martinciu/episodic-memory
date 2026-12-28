@@ -78,8 +78,8 @@ COMMANDS:
                  runs too). --project <name> removes one project with its subagent
                  runs. If any match, --match also keeps such prompts out from now on
   --vacuum       Shrink the database file: shorten long texts in stored tool inputs
-                 to 300 characters (the archive keeps them in full), then reclaim
-                 freed pages
+                 to 300 characters (an up-to-date archive has them in full), then
+                 reclaim freed pages
   --reclone      Make archived transcripts share disk space with their originals
                  (macOS, APFS only) [--dry-run]. Replaces only files that are
                  identical to their original; safe to interrupt and run again
@@ -121,7 +121,7 @@ EXAMPLES:
   # See what pruning an automated prompt would remove (no writes)
   index-conversations --prune --match "Review this change for security" --dry-run
 
-  # Reclaim disk space after pruning
+  # Reclaim disk space after pruning (also shortens old tool inputs)
   index-conversations --vacuum
 
   # See how many archived files could share disk space with their originals (replaces nothing)

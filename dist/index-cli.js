@@ -53,6 +53,9 @@ function getNoSummaries() {
 const concurrency = getConcurrency();
 const noSummaries = getNoSummaries();
 const PRUNE_USAGE = 'Usage: index-cli prune (--excluded | --project <name> | --match <prompt beginning>) [--dry-run]';
+/** What `prune` says after deleting rows. */
+const ROWS_REMOVED = '\nRows removed. Run `index vacuum` to return the freed pages to disk. ' +
+    "It also shortens long texts in old tool inputs, which can't be undone.";
 /** How many projects `prune --match` lists; worktrees each count as one. */
 const MAX_LISTED_PROJECTS = 10;
 const errorMessage = (error) => (error instanceof Error ? error.message : String(error));
@@ -116,7 +119,7 @@ function pruneByPrompt(args) {
             console.log('\nDry run — nothing was deleted. Re-run without --dry-run to apply.');
         }
         else {
-            console.log('\nRows removed. Run `index vacuum` to return the freed pages to disk.');
+            console.log(ROWS_REMOVED);
             console.log('Prompts that start this way stay out of the index from now on. To bring them back, ' +
                 `remove the line from ${getExcludedPromptsPath()} and run \`index --repair\`.`);
         }
@@ -319,7 +322,7 @@ async function main() {
                 }
                 else if (res.exchangesDeleted > 0) {
                     // Deleting rows alone reclaims no disk space; SQLite keeps the freed pages.
-                    console.log('\nRows removed. Run `index vacuum` to return the freed pages to disk.');
+                    console.log(ROWS_REMOVED);
                     const excluded = getExcludedProjects();
                     const unexcluded = targets.filter(t => !excluded.includes(t));
                     if (unexcluded.length > 0) {

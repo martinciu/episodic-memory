@@ -395,6 +395,7 @@ Common operations:
   - For `--match`, see [Removing automated prompts](#removing-automated-prompts).
 - `--vacuum` - Shorten the tool inputs that 1.6.0-martinciu.8 and older stored in full, to at most 300 characters per text, and print how many tool calls that changed. Then return the free pages of the database to the disk. That needs temporary free space of about the size of the database.
   - The archive keeps the full inputs, but in the index this can't be undone. If you query the database yourself, back it up first.
+  - If `index --verify` counts conversations under `Archive behind the index`, run `episodic-memory sync` first: the archive doesn't have their latest tool calls yet.
   - If a sync is running, it prints `sync already running` and exits 0 without doing anything.
 - `--reclone` - Make transcripts that are already in the archive share disk space with their originals. macOS only, with the originals and the archive on the same APFS volume. New copies share it from the start, so one complete run after upgrading from 1.6.0-martinciu.7 or older is enough, or after restoring a backup.
   - `--dry-run` compares the files and shows how many would share space, without replacing anything.
