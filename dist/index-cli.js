@@ -7,6 +7,7 @@ import { canCloneIn } from './clone-file.js';
 import { recloneArchive } from './reclone.js';
 import { pruneExcluded, pruneMatching, pruneProjects } from './prune.js';
 import { hasTextIndex, purgeDeletedWords } from './text-index.js';
+import { shortenStoredToolInputs } from './tool-input.js';
 import { addExcludedPrompt, loadExcludedPrompts, promptPrefixError } from './prompt-rules.js';
 import fs from 'fs';
 import path from 'path';
@@ -52,6 +53,9 @@ function getNoSummaries() {
 const concurrency = getConcurrency();
 const noSummaries = getNoSummaries();
 const PRUNE_USAGE = 'Usage: index-cli prune (--excluded | --project <name> | --match <prompt beginning>) [--dry-run]';
+/** What `prune` says after deleting rows. */
+const ROWS_REMOVED = '\nRows removed. Run `index vacuum` to return the freed pages to disk. ' +
+    "It also shortens long texts in old tool inputs, which can't be undone.";
 /** How many projects `prune --match` lists; worktrees each count as one. */
 const MAX_LISTED_PROJECTS = 10;
 const errorMessage = (error) => (error instanceof Error ? error.message : String(error));
@@ -115,7 +119,7 @@ function pruneByPrompt(args) {
             console.log('\nDry run — nothing was deleted. Re-run without --dry-run to apply.');
         }
         else {
-            console.log('\nRows removed. Run `index vacuum` to return the freed pages to disk.');
+            console.log(ROWS_REMOVED);
             console.log('Prompts that start this way stay out of the index from now on. To bring them back, ' +
                 `remove the line from ${getExcludedPromptsPath()} and run \`index --repair\`.`);
         }
@@ -318,7 +322,7 @@ async function main() {
                 }
                 else if (res.exchangesDeleted > 0) {
                     // Deleting rows alone reclaims no disk space; SQLite keeps the freed pages.
-                    console.log('\nRows removed. Run `index vacuum` to return the freed pages to disk.');
+                    console.log(ROWS_REMOVED);
                     const excluded = getExcludedProjects();
                     const unexcluded = targets.filter(t => !excluded.includes(t));
                     if (unexcluded.length > 0) {
@@ -346,11 +350,15 @@ async function main() {
                 // before that reports 0 on a fresh DB and a negative "reclaimed" figure.
                 const db = initDatabase();
                 const before = fs.existsSync(dbPath) ? fs.statSync(dbPath).size : 0;
+                console.log(`Database: ${dbPath}`);
+                console.log(`  size before : ${(before / 1024 ** 2).toFixed(1)} MB`);
+                // Before VACUUM, which returns the space this frees. An error stops the
+                // command: the batches already written stay, and the next run does the rest.
+                console.log('Shortening long texts in stored tool inputs...');
+                console.log(`  tool inputs : ${shortenStoredToolInputs(db)} shortened`);
                 const freePages = db.prepare('PRAGMA freelist_count').get()
                     .freelist_count;
                 const pageSize = db.prepare('PRAGMA page_size').get().page_size;
-                console.log(`Database: ${dbPath}`);
-                console.log(`  size before : ${(before / 1024 ** 2).toFixed(1)} MB`);
                 console.log(`  free pages  : ${freePages} (~${((freePages * pageSize) / 1024 ** 2).toFixed(1)} MB reclaimable)`);
                 console.log('Running VACUUM (needs temporary free space ~= database size)...');
                 const started = Date.now();

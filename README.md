@@ -2,7 +2,7 @@
 
 > **Fork status**
 > This is a maintained fork of [obra/episodic-memory](https://github.com/obra/episodic-memory), tracking upstream (currently synced with its main branch at a432bcb, 14 commits after v1.6.0).
-> Differs from upstream: multilingual `Xenova/bge-m3` embeddings (1024 dimensions, CLS pooling) in place of the upstream English-only model; oversized messages are truncated rather than skipped at index time; `index prune` / `index vacuum`; on macOS, new archive copies are APFS clones where the volume allows it, and `index --reclone` does the same for older copies; honest similarity scores for text-only hits; word search ranked by relevance and merged with search by meaning.
+> Differs from upstream: multilingual `Xenova/bge-m3` embeddings (1024 dimensions, CLS pooling) in place of the upstream English-only model; oversized messages are truncated rather than skipped at index time; tool inputs are stored with long texts shortened; `index prune` / `index vacuum`; on macOS, new archive copies are APFS clones where the volume allows it, and `index --reclone` does the same for older copies; honest similarity scores for text-only hits; word search ranked by relevance and merged with search by meaning.
 > Install from `episodic-memory@martinciu-forks` — not upstream's marketplace.
 
 Semantic search for Claude Code, Codex, Cursor, opencode, and Oh My Pi (OMP) conversations. Remember past discussions, decisions, and patterns.
@@ -393,6 +393,10 @@ Common operations:
   - `--project <name>` removes one project with its subagent runs. The next `index` or `--repair` indexes it again unless its folder is on the exclude list.
   - Sync and `index` apply the exclude list to folder names only. Codex, Cursor, opencode and Oh My Pi sessions are named after their working directory, so they can be indexed again even when that name is on the list.
   - For `--match`, see [Removing automated prompts](#removing-automated-prompts).
+- `--vacuum` - Shorten the tool inputs that 1.6.0-martinciu.8 and older stored in full, to at most 300 characters per text, and print how many tool calls that changed. Then return the free pages of the database to the disk. That needs temporary free space of about the size of the database.
+  - The archive keeps the full inputs, but in the index this can't be undone. If you query the database yourself, back it up first.
+  - If `index --verify` counts conversations under `Archive behind the index`, run `episodic-memory sync` first: the archive doesn't have their latest tool calls yet.
+  - If a sync is running, it prints `sync already running` and exits 0 without doing anything.
 - `--reclone` - Make transcripts that are already in the archive share disk space with their originals. macOS only, with the originals and the archive on the same APFS volume. New copies share it from the start, so one complete run after upgrading from 1.6.0-martinciu.7 or older is enough, or after restoring a backup.
   - `--dry-run` compares the files and shows how many would share space, without replacing anything.
   - It replaces a file only if it is identical to its original. Files that differ from their original, have none, or have it on another volume stay as they are. The originals, the summaries and the index aren't touched.
@@ -473,7 +477,7 @@ episodic-memory index prune --match "Review this change for security" --dry-run
 # Remove them, and keep prompts that start this way out from now on
 episodic-memory index prune --match "Review this change for security"
 
-# Return the freed space to disk
+# Return the freed space to disk (also shortens old tool inputs, see --vacuum above)
 episodic-memory index vacuum
 ```
 

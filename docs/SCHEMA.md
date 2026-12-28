@@ -52,7 +52,7 @@ CREATE TABLE tool_calls (
   id TEXT PRIMARY KEY,
   exchange_id TEXT NOT NULL,  -- Foreign key to exchanges.id
   tool_name TEXT NOT NULL,
-  tool_input TEXT,            -- JSON of tool parameters
+  tool_input TEXT,            -- JSON of tool parameters; texts over 300 characters are shortened
   tool_result TEXT,           -- Result content
   is_error BOOLEAN,
   timestamp TEXT NOT NULL,
@@ -63,6 +63,8 @@ CREATE TABLE tool_calls (
 CREATE INDEX idx_tool_name ON tool_calls(tool_name);
 CREATE INDEX idx_exchange_id ON tool_calls(exchange_id);
 ```
+
+Rows indexed by 1.6.0-martinciu.8 or older have their full `tool_input` until `episodic-memory index --vacuum` runs. The archived transcript has the full input, but for the latest tool calls only once a sync has copied them.
 
 ### `vec_exchanges`
 

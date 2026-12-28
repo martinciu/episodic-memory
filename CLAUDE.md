@@ -142,6 +142,7 @@ src/
   embedding-migration.ts # version constant + lock + batch migration
   search.ts              # vector + text search, fused in `both`; multi-concept aggregation
   text-index.ts          # FTS5 index over exchanges, its triggers (built and repaired on open) and the query builder
+  tool-input.ts          # shortens long texts in tool inputs: on insert, and in stored rows for index --vacuum
   rank-fusion.ts         # reciprocal rank fusion of the two lists of `both`
   indexer.ts             # incremental index from sources to vec_exchanges
   sync.ts / sync-cli.ts  # source→archive copy + index, with reentrancy guard

@@ -7,6 +7,7 @@ import { getDbPath, getArchiveDir, archiveFolders } from './paths.js';
 import { EMBEDDING_VERSION, EMBEDDING_DIM } from './embedding-migration.js';
 import { truncateForIndex } from './message-size.js';
 import { ensureTextIndex } from './text-index.js';
+import { serializeToolInput } from './tool-input.js';
 
 export function migrateSchema(db: Database.Database): void {
   const columns = db.prepare(`SELECT name FROM pragma_table_info('exchanges')`).all() as Array<{ name: string }>;
@@ -378,7 +379,8 @@ export function insertExchange(
         toolCall.id,
         toolCall.exchangeId,
         toolCall.toolName,
-        toolCall.toolInput ? JSON.stringify(toolCall.toolInput) : null,
+        // Shortened: nothing reads this column back, and the transcript has the full input.
+        toolCall.toolInput ? serializeToolInput(toolCall.toolInput) : null,
         toolCall.toolResult || null,
         toolCall.isError ? 1 : 0,
         toolCall.timestamp
