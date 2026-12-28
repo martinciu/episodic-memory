@@ -5,7 +5,7 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import { initDatabase, insertExchange } from '../src/db.js';
 import { EMBEDDING_DIM } from '../src/embedding-migration.js';
-import { serializeToolInput } from '../src/tool-input.js';
+import { serializeToolInput, shortenStoredToolInputs } from '../src/tool-input.js';
 import type { ConversationExchange, ToolCall } from '../src/types.js';
 
 const stored = (input: unknown): unknown => JSON.parse(serializeToolInput(input));
@@ -113,6 +113,74 @@ describe('on a database', () => {
       insert(exchangeWith([toolCall('t1', undefined)]));
 
       expect(inputOf('t1')).toBeNull();
+    });
+  });
+
+  describe('shortenStoredToolInputs', () => {
+    /** Tool calls t0, t1, … with the given JSON, as versions before the limit stored them. */
+    const storeOldRows = (inputs: string[]) => {
+      insert(exchangeWith(inputs.map((_, i) => toolCall(`t${i}`, { a: 'short' }))));
+      const update = db.prepare('UPDATE tool_calls SET tool_input = ? WHERE id = ?');
+      inputs.forEach((input, i) => update.run(input, `t${i}`));
+    };
+
+    const long = JSON.stringify({ a: 'x'.repeat(5000), n: 1 });
+    const shortened = { a: 'x'.repeat(299) + '…', n: 1 };
+    const invalid = '{"a": "' + 'x'.repeat(400);
+    // Over 300 bytes without a long text, and with spaces that a rewrite would drop.
+    const longWithoutLongText = '{ "a" : "' + 'x'.repeat(200) + '", "b" : "' + 'y'.repeat(200) + '" }';
+
+    it('shortens old rows and reports how many; a second run reports 0', () => {
+      const short = JSON.stringify({ a: 'short' });
+      storeOldRows([long, short, long, short, long]);
+
+      expect(shortenStoredToolInputs(db)).toBe(3);
+
+      for (const id of ['t0', 't2', 't4']) expect(JSON.parse(inputOf(id)!)).toEqual(shortened);
+      for (const id of ['t1', 't3']) expect(inputOf(id)).toBe(short);
+      expect(shortenStoredToolInputs(db)).toBe(0);
+    });
+
+    it('finds a text of 160 emoji, which SQLite counts as short', () => {
+      storeOldRows([JSON.stringify({ a: '🚀'.repeat(160) })]);
+
+      expect(shortenStoredToolInputs(db)).toBe(1);
+      expect(JSON.parse(inputOf('t0')!)).toEqual({ a: '🚀'.repeat(149) + '…' });
+    });
+
+    it('leaves invalid JSON as it is', () => {
+      storeOldRows([invalid]);
+
+      expect(shortenStoredToolInputs(db)).toBe(0);
+      expect(inputOf('t0')).toBe(invalid);
+    });
+
+    it('does not rewrite a row without a long text', () => {
+      storeOldRows([longWithoutLongText]);
+
+      expect(shortenStoredToolInputs(db)).toBe(0);
+      expect(inputOf('t0')).toBe(longWithoutLongText);
+    });
+
+    it('gets past rows that stay as they are when it works in batches', () => {
+      storeOldRows([long, invalid, invalid, longWithoutLongText, long, long, long]);
+
+      expect(shortenStoredToolInputs(db, 2)).toBe(4);
+      for (const id of ['t0', 't4', 't5', 't6']) expect(JSON.parse(inputOf(id)!)).toEqual(shortened);
+    });
+
+    it('changes nothing but tool_input', () => {
+      storeOldRows([long, long]);
+      const others = () => ({
+        toolCalls: db.prepare(`
+          SELECT rowid, id, exchange_id, tool_name, tool_result, is_error, timestamp FROM tool_calls ORDER BY rowid
+        `).all(),
+        exchanges: db.prepare('SELECT * FROM exchanges').all(),
+      });
+      const before = others();
+
+      expect(shortenStoredToolInputs(db)).toBe(2);
+      expect(others()).toEqual(before);
     });
   });
 });
